@@ -1,0 +1,146 @@
+drift = "0.3"
+id = "collections-hash"
+intent = "Verify SipHash-2-4 known-answer vector and seed separation, Swiss-metadata HashMap and HashSet semantics, power-of-two capacity enforcement, zero-value rejection, and constant-hash RobinHoodMap backward-shift delete in collections.hash."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.hash"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["hash/**"]
+
+[cases.hash-builder-siphash24-reference-vector]
+at = ["unit"]
+writes = []
+when.operation = "hash_builder_siphash_vector"
+when.int_input = 15
+then.ok = true
+then.error_code = ""
+then.text_output = "a129ca6149be45e5"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.hash-map-insert-duplicate-rejected]
+at = ["unit"]
+writes = []
+when.operation = "hash_map_duplicate"
+when.int_limit = 16
+when.int_input = 42
+when.int_arg = 100
+when.int_extra = 200
+then.ok = false
+then.error_code = "20404"
+then.category = "conflict"
+then.int_output = 100
+then.int_secondary = 1
+
+[cases.hash-map-set-upsert-and-replace-missing]
+at = ["unit"]
+writes = []
+when.operation = "hash_map_replace_missing"
+when.int_limit = 16
+when.int_input = 10
+when.int_arg = 99
+when.int_extra = 200
+then.ok = false
+then.error_code = "20405"
+then.category = "not_found"
+then.int_output = 200
+then.int_secondary = 1
+
+[cases.hash-map-tombstone-reuse-and-max-cap]
+at = ["unit"]
+writes = []
+when.operation = "hash_map_tombstone_cap"
+when.int_limit = 4
+when.int_input = 3
+when.int_arg = 4
+when.samples = [1, 2, 3, 4, 5]
+then.ok = false
+then.error_code = "20403"
+then.category = "limit_exceeded"
+then.int_output = 3
+then.bool_output = true
+
+[cases.hash-map-non-power-of-two-and-bad-load-rejected]
+at = ["unit"]
+writes = []
+when.operation = "hash_map_invalid_config"
+when.int_input = 6
+when.int_arg = 4
+then.ok = false
+then.error_code = "20401"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.hash-map-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "hash_map_zero_value"
+when.int_input = 1
+then.ok = false
+then.error_code = "20402"
+then.category = "invalid_input"
+
+[cases.hash-set-insert-contains-remove]
+at = ["unit"]
+writes = []
+when.operation = "hash_set_ops"
+when.int_limit = 16
+when.samples = [5, 10, 15, 10]
+when.int_arg = 10
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.robin-hood-constant-hash-backward-shift-delete]
+at = ["unit"]
+writes = []
+when.operation = "robin_hood_collision_delete"
+when.int_limit = 16
+when.samples = [1, 2, 3, 4, 5]
+when.int_arg = 2
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.robin-hood-full-rejected-atomically]
+at = ["unit"]
+writes = []
+when.operation = "robin_hood_full"
+when.int_limit = 4
+when.int_input = 3
+when.int_arg = 4
+when.samples = [10, 20, 30, 40]
+then.ok = false
+then.error_code = "20403"
+then.category = "limit_exceeded"
+then.int_output = 3
+
+[cases.hash-map-rehash-preserves-all-entries]
+at = ["unit"]
+writes = []
+when.operation = "hash_map_rehash"
+when.int_input = 4
+when.int_limit = 16
+when.samples = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+then.ok = true
+then.error_code = ""
+then.int_output = 10
+then.int_secondary = 16
+then.bool_output = true
+
+[approval]
+behavior_ref = "dr2b:249a7482e3e4"
+assurance_ref = "dr2a:21d0079b539d"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

@@ -1,0 +1,139 @@
+drift = "0.3"
+id = "collections-slots"
+intent = "Verify generational Handle isolation, stale and cross-store rejection, explicit WrapPolicy retirement vs wrap, zero-value rejection, SparseSet inverse mapping, and DenseStore swap-removal in collections.slots."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.slots"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["slots/**"]
+
+[cases.slot-map-insert-remove-stale-rejected]
+at = ["unit"]
+writes = []
+when.operation = "slot_map_stale"
+when.int_limit = 4
+when.int_input = 42
+when.int_arg = 99
+then.ok = false
+then.error_code = "20106"
+then.category = "conflict"
+then.int_output = 42
+then.int_secondary = 99
+then.bool_output = false
+
+[cases.slot-map-cross-store-handle-rejected]
+at = ["unit"]
+writes = []
+when.operation = "slot_map_cross_store"
+when.int_limit = 4
+when.int_input = 77
+then.ok = false
+then.error_code = "20105"
+then.category = "conflict"
+then.bool_output = false
+
+[cases.slot-map-retire-slot-at-max-gen-1]
+at = ["unit"]
+writes = []
+when.operation = "slot_map_retire"
+when.int_limit = 1
+when.int_arg = 1
+then.ok = false
+then.error_code = "20103"
+then.category = "limit_exceeded"
+then.int_output = 1
+then.int_secondary = 0
+
+[cases.slot-map-wrap-nonzero-policy-reuses]
+at = ["unit"]
+writes = []
+when.operation = "slot_map_wrap_nonzero"
+when.int_limit = 1
+when.int_arg = 2
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 0
+then.bool_output = true
+
+[cases.slot-map-unset-policy-rejected]
+at = ["unit"]
+writes = []
+when.operation = "slot_map_unset_policy"
+when.int_limit = 4
+then.ok = false
+then.error_code = "20101"
+then.category = "invalid_input"
+
+[cases.slot-map-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "slot_map_zero_value"
+when.int_input = 1
+then.ok = false
+then.error_code = "20102"
+then.category = "invalid_input"
+
+[cases.sparse-set-swap-remove-preserves-bijection]
+at = ["unit"]
+writes = []
+when.operation = "sparse_set_bijection"
+when.int_limit = 16
+when.samples = [3, 11, 7]
+when.int_arg = 3
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = true
+then.items = [7, 11]
+
+[cases.sparse-set-out-of-universe-rejected]
+at = ["unit"]
+writes = []
+when.operation = "sparse_set_oob"
+when.int_limit = 8
+when.int_input = 8
+then.ok = false
+then.error_code = "20107"
+then.category = "invalid_input"
+then.int_output = 0
+
+[cases.dense-store-swap-remove-first-remaps]
+at = ["unit"]
+writes = []
+when.operation = "dense_store_swap_remove"
+when.int_limit = 4
+when.samples = [100, 200, 300]
+when.int_arg = 0
+then.ok = true
+then.error_code = ""
+then.int_output = 100
+then.int_secondary = 300
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.dense-store-swap-remove-only-element]
+at = ["unit"]
+writes = []
+when.operation = "dense_store_swap_remove_only"
+when.int_limit = 2
+when.int_input = 55
+then.ok = true
+then.error_code = ""
+then.int_output = 55
+then.int_secondary = 0
+then.bool_output = false
+then.bool_secondary = true
+
+[approval]
+behavior_ref = "dr2b:a8f703187df5"
+assurance_ref = "dr2a:a5875aec048b"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

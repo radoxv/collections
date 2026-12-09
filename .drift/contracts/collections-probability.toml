@@ -1,0 +1,132 @@
+drift = "0.3"
+id = "collections-probability"
+intent = "Verify Bloom zero false negatives and merge compatibility, CountMin overestimate bound and u64 saturation, HyperLogLog empty zero, non-identical merge, and envelope, CuckooFilter exact reverse-log rollback and remove, and zero-value rejection in collections.probability."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.probability"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["probability/**"]
+
+[cases.bloom-no-false-negatives-and-compatible-merge]
+at = ["unit"]
+writes = []
+when.operation = "bloom_merge"
+when.int_limit = 256
+when.int_arg = 4
+when.samples = [1, 2, 3, 4, 5, 6]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 6
+
+[cases.bloom-incompatible-seed-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "bloom_bad_merge"
+when.int_limit = 128
+when.int_arg = 3
+then.ok = false
+then.error_code = "20803"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.count-min-never-underestimates-and-merges]
+at = ["unit"]
+writes = []
+when.operation = "count_min_bound"
+when.int_input = 64
+when.int_arg = 4
+when.samples = [5, 12, 3]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 20
+
+[cases.count-min-u64-saturation-no-wrap]
+at = ["unit"]
+writes = []
+when.operation = "count_min_saturate"
+when.int_input = 32
+when.int_arg = 3
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.count-min-incompatible-width-merge-rejected]
+at = ["unit"]
+writes = []
+when.operation = "count_min_bad_merge"
+when.int_input = 32
+when.int_arg = 64
+then.ok = false
+then.error_code = "20803"
+then.category = "invalid_input"
+
+[cases.hll-invalid-precision-rejected]
+at = ["unit"]
+writes = []
+when.operation = "hll_invalid_precision"
+when.int_input = 3
+then.ok = false
+then.error_code = "20801"
+then.category = "invalid_input"
+
+[cases.hll-empty-zero-disjoint-merge-and-envelope]
+at = ["unit"]
+writes = []
+when.operation = "hll_estimate_merge"
+when.int_input = 10
+when.int_limit = 500
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.hll-incompatible-precision-merge-rejected]
+at = ["unit"]
+writes = []
+when.operation = "hll_bad_merge"
+when.int_input = 8
+when.int_arg = 10
+then.ok = false
+then.error_code = "20803"
+then.category = "invalid_input"
+
+[cases.cuckoo-insert-contains-and-remove]
+at = ["unit"]
+writes = []
+when.operation = "cuckoo_insert_remove"
+when.int_limit = 16
+when.samples = [10, 20, 30]
+when.int_arg = 20
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.cuckoo-saturation-reverse-log-rollback]
+at = ["unit"]
+writes = []
+when.operation = "cuckoo_saturation"
+when.int_limit = 2
+when.int_arg = 2
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.bool_secondary = true
+then.int_output = 4
+
+[approval]
+behavior_ref = "dr2b:af816d6e3e53"
+assurance_ref = "dr2a:674978daa981"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

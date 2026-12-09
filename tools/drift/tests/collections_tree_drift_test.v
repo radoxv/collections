@@ -1,0 +1,363 @@
+module main
+
+import drift_v
+import collections
+import collections.tree
+import base.errors
+import x.json2
+
+fn decode_int_samples(any_val json2.Any) ![]int {
+	arr := any_val as []json2.Any
+	mut out := []int{cap: arr.len}
+	for item in arr {
+		match item {
+			i64 { out << int(item) }
+			int { out << item }
+			f64 { out << int(item) }
+			else { return error('sample item is not an integer') }
+		}
+	}
+	return out
+}
+
+fn run_tree_case(mut ctx drift_v.DriftContext, case_id string) ! {
+	op := ctx.when_str(case_id, 'operation')!
+	mut ok := true
+	mut err_code := ''
+	mut category := ''
+	mut int_out := i64(0)
+	mut int_sec := i64(0)
+	mut int_ter := i64(0)
+	mut bool_out := false
+	mut items_out := []json2.Any{}
+
+	match op {
+		'btree_range' {
+			ord := int(ctx.when_int(case_id, 'int_input')!)
+			max_e := int(ctx.when_int(case_id, 'int_limit')!)
+			lo := int(ctx.when_int(case_id, 'int_arg')!)
+			hi := int(ctx.when_int(case_id, 'int_extra')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			vals := decode_int_samples(samples_any)!
+			defer {
+				unsafe { vals.free() }
+			}
+			mut bt := tree.new_btree[int, int](tree.BTreeConfig{
+				order:       ord
+				max_entries: max_e
+			}, collections.compare_int)!
+			defer {
+				bt.destroy()
+			}
+			for v in vals {
+				bt.insert(v, v)!
+			}
+			_ = bt.remove(70)
+			int_out = i64(bt.len())
+			mut out := []tree.TreeEntry[int, int]{len: 16}
+			defer {
+				unsafe { out.free() }
+			}
+			cnt := bt.range_into(lo, hi, mut out)!
+			items_out = []json2.Any{cap: cnt}
+			for i in 0 .. cnt {
+				items_out << json2.Any(i64(out[i].key))
+			}
+		}
+		'btree_range_into_small' {
+			ord := int(ctx.when_int(case_id, 'int_input')!)
+			out_len := int(ctx.when_int(case_id, 'int_arg')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			vals := decode_int_samples(samples_any)!
+			defer {
+				unsafe { vals.free() }
+			}
+			mut bt := tree.new_btree[int, int](tree.BTreeConfig{
+				order:       ord
+				max_entries: 16
+			}, collections.compare_int)!
+			defer {
+				bt.destroy()
+			}
+			for v in vals {
+				bt.insert(v, v)!
+			}
+			mut out := []tree.TreeEntry[int, int]{len: out_len, init: tree.TreeEntry[int, int]{
+				key:   99
+				value: 99
+			}}
+			defer {
+				unsafe { out.free() }
+			}
+			if _ := bt.range_into(10, 40, mut out) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			items_out = []json2.Any{cap: out_len}
+			for e in out {
+				items_out << json2.Any(i64(e.key))
+			}
+		}
+		'btree_iter_invalidated' {
+			ord := int(ctx.when_int(case_id, 'int_input')!)
+			max_e := int(ctx.when_int(case_id, 'int_limit')!)
+			ins_val := int(ctx.when_int(case_id, 'int_extra')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			vals := decode_int_samples(samples_any)!
+			defer {
+				unsafe { vals.free() }
+			}
+			mut bt := tree.new_btree[int, int](tree.BTreeConfig{
+				order:       ord
+				max_entries: max_e
+			}, collections.compare_int)!
+			defer {
+				bt.destroy()
+			}
+			for v in vals {
+				bt.insert(v, v)!
+			}
+			mut it := bt.range_iter(0, 100)!
+			defer {
+				it.destroy()
+			}
+			first, has_first := it.next()!
+			if has_first {
+				int_out = i64(first.key)
+			}
+			bt.insert(ins_val, ins_val)!
+			if _, _ := it.next() {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'btree_invalid_range' {
+			lo := int(ctx.when_int(case_id, 'int_input')!)
+			hi := int(ctx.when_int(case_id, 'int_arg')!)
+			mut bt := tree.new_btree[int, int](tree.BTreeConfig{
+				order:       2
+				max_entries: 8
+			}, collections.compare_int)!
+			defer {
+				bt.destroy()
+			}
+			mut out := []tree.TreeEntry[int, int]{}
+			defer {
+				unsafe { out.free() }
+			}
+			if _ := bt.range_into(lo, hi, mut out) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut zv := tree.BTree[int, int]{}
+			if _ := zv.insert(1, 1) {
+			} else {
+				bool_out = errors.code_of(err) == tree.err_uninitialized
+				errors.destroy_error(err)
+			}
+		}
+		'radix_longest_prefix' {
+			query := ctx.when_str(case_id, 'text_arg')!
+			mut rt := tree.new_radix_tree[int](tree.RadixConfig{
+				max_entries:   16
+				max_key_bytes: 64
+			})!
+			defer {
+				rt.destroy()
+			}
+			rt.insert('/', 10)!
+			rt.insert('/api/v1', 100)!
+			rt.insert('/api/v1/users', 200)!
+			if m := rt.longest_prefix(query) {
+				int_out = i64(m.matched_len)
+				int_sec = i64(m.value)
+			}
+			int_ter = i64(rt.len())
+		}
+		'radix_remove' {
+			query := ctx.when_str(case_id, 'text_arg')!
+			mut rt := tree.new_radix_tree[int](tree.RadixConfig{
+				max_entries:   16
+				max_key_bytes: 64
+			})!
+			defer {
+				rt.destroy()
+			}
+			rt.insert('/', 10)!
+			rt.insert('/api/v1', 100)!
+			rt.insert('/api/v1/users', 200)!
+			_ = rt.remove('/api/v1/users')
+			if m := rt.longest_prefix(query) {
+				int_out = i64(m.matched_len)
+				int_sec = i64(m.value)
+			}
+			int_ter = i64(rt.len())
+		}
+		'interval_invalid' {
+			s := ctx.when_int(case_id, 'int_input')!
+			e := ctx.when_int(case_id, 'int_arg')!
+			mut ivt := tree.new_interval_tree[int](tree.IntervalTreeConfig{
+				max_entries: 8
+			})!
+			defer {
+				ivt.destroy()
+			}
+			if _ := ivt.insert(tree.Interval{ start: s, end: e }, 1) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'interval_overlap_remove' {
+			qs := ctx.when_int(case_id, 'int_input')!
+			qe := ctx.when_int(case_id, 'int_arg')!
+			mut ivt := tree.new_interval_tree[int](tree.IntervalTreeConfig{
+				max_entries: 16
+			})!
+			defer {
+				ivt.destroy()
+			}
+			id1 := ivt.insert(tree.Interval{ start: 10, end: 20 }, 1)!
+			_ = ivt.insert(tree.Interval{ start: 10, end: 20 }, 2)!
+			_ = ivt.insert(tree.Interval{ start: 20, end: 30 }, 3)!
+			q := tree.Interval{
+				start: qs
+				end:   qe
+			}
+			int_out = i64(ivt.overlap_count(q)!)
+			_ = ivt.remove(id1)!
+			mut out := []tree.IntervalEntry[int]{len: 4}
+			defer {
+				unsafe { out.free() }
+			}
+			cnt := ivt.overlap_into(q, mut out)!
+			int_sec = i64(cnt)
+			items_out = []json2.Any{cap: cnt}
+			for i in 0 .. cnt {
+				items_out << json2.Any(i64(out[i].value))
+			}
+			if _ := ivt.remove(id1) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'heap_ops' {
+			max_c := int(ctx.when_int(case_id, 'int_limit')!)
+			rep_val := int(ctx.when_int(case_id, 'int_extra')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			vals := decode_int_samples(samples_any)!
+			defer {
+				unsafe { vals.free() }
+			}
+			mut hp := tree.new_heap[int](tree.HeapConfig{
+				initial_cap: 2
+				max_cap:     max_c
+			}, collections.compare_int)!
+			defer {
+				hp.destroy()
+			}
+			for v in vals {
+				if _ := hp.push(v) {
+				} else {
+					ok = false
+					err_code = '${errors.code_of(err)}'
+					category = errors.code_name(errors.category_of(err))
+					errors.destroy_error(err)
+				}
+			}
+			old_top := hp.replace_top(rep_val)!
+			int_out = i64(old_top)
+			items_out = []json2.Any{cap: max_c}
+			for {
+				v := hp.pop() or { break }
+				items_out << json2.Any(i64(v))
+			}
+		}
+		'heap_replace_empty' {
+			val := int(ctx.when_int(case_id, 'int_input')!)
+			mut hp := tree.new_heap[int](tree.HeapConfig{
+				initial_cap: 2
+				max_cap:     4
+			}, collections.compare_int)!
+			defer {
+				hp.destroy()
+			}
+			if _ := hp.replace_top(val) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		else {
+			return error('unsupported operation: ${op}')
+		}
+	}
+
+	mut obs_map := map[string]json2.Any{}
+	obs_map['ok'] = json2.Any(ok)
+	obs_map['error_code'] = json2.Any(err_code)
+	obs_map['category'] = json2.Any(category)
+	obs_map['int_output'] = json2.Any(int_out)
+	obs_map['int_secondary'] = json2.Any(int_sec)
+	obs_map['int_tertiary'] = json2.Any(int_ter)
+	obs_map['bool_output'] = json2.Any(bool_out)
+	obs_map['items'] = json2.Any(items_out)
+	obs := json2.Any(obs_map).json_str()
+	defer {
+		unsafe {
+			if items_out.cap > 0 {
+				items_out.free()
+			}
+			obs.free()
+			if err_code != '' {
+				err_code.free()
+			}
+		}
+	}
+	ctx.check_projection(case_id, obs)!
+	if !ctx.in_mutation {
+		payload := json2.decode[json2.Any](obs)!
+		ctx.record_observation_with_writes(case_id, payload, []string{})
+	}
+}
+
+fn test_collections_tree_contract() ! {
+	cases := [
+		'btree-split-merge-and-half-open-range',
+		'btree-range-into-buffer-too-small-atomic',
+		'btree-iterator-invalidated-after-mutation',
+		'btree-invalid-range-and-zero-value-rejected',
+		'radix-tree-path-split-and-longest-prefix',
+		'radix-tree-remove-updates-longest-prefix',
+		'interval-tree-invalid-interval-rejected',
+		'interval-tree-duplicate-endpoints-and-double-remove',
+		'heap-priority-order-replace-and-cap',
+		'heap-replace-top-empty-rejected',
+	]
+	outcome := drift_v.run_drift_case(drift_v.RunOptions{
+		contract: 'collections-tree'
+		test:     'tools.drift.tests.collections_tree_drift_test#test_collections_tree_contract'
+		cases:    cases
+	}, fn (mut ctx drift_v.DriftContext) ! {
+		for cid in ctx.cases {
+			run_tree_case(mut ctx, cid)!
+		}
+	})!
+	assert outcome == 'passed'
+}

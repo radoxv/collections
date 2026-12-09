@@ -1,0 +1,124 @@
+drift = "0.3"
+id = "collections-spatial"
+intent = "Verify normative Morton2/Morton3 bit interleaving and bounds, SpatialGrid checked queries and insertion-ID deduplication, QuadTree bounded splits, IEEE-754 parallel-safe Bvh ray intersection, buffer discipline, and zero-value rejection in collections.spatial."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.spatial"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["spatial/**"]
+
+[cases.morton2-and-morton3-bit-order-and-32bit-max]
+at = ["unit"]
+writes = []
+when.operation = "morton_bit_order"
+when.int_input = 3
+when.int_arg = 5
+when.int_extra = 32
+then.ok = true
+then.error_code = ""
+then.int_output = 39
+then.int_secondary = 13
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.morton3-axis-bit-limit-rejected]
+at = ["unit"]
+writes = []
+when.operation = "morton3_overflow"
+when.int_input = 2097152
+then.ok = false
+then.error_code = "21004"
+then.category = "invalid_input"
+
+[cases.spatial-nan-bounds-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "spatial_nan_bounds"
+then.ok = false
+then.error_code = "21003"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.spatial-inverted-bounds-rejected]
+at = ["unit"]
+writes = []
+when.operation = "spatial_inverted_bounds"
+then.ok = false
+then.error_code = "21003"
+then.category = "invalid_input"
+
+[cases.spatial-grid-multicell-dedup-by-insertion-id]
+at = ["unit"]
+writes = []
+when.operation = "spatial_grid_dedup"
+when.int_limit = 16
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.items = [7, 7]
+
+[cases.spatial-grid-outside-world-rejected]
+at = ["unit"]
+writes = []
+when.operation = "spatial_grid_oob"
+when.int_limit = 8
+then.ok = false
+then.error_code = "21004"
+then.category = "invalid_input"
+then.int_output = 0
+
+[cases.spatial-query-into-buffer-too-small-atomic]
+at = ["unit"]
+writes = []
+when.operation = "spatial_query_into_small"
+when.int_input = 1
+when.int_arg = 99
+then.ok = false
+then.error_code = "21007"
+then.category = "invalid_input"
+then.items = [99]
+
+[cases.quad-tree-bounded-depth-and-exact-recall]
+at = ["unit"]
+writes = []
+when.operation = "quad_tree_bounded"
+when.int_input = 4
+when.int_arg = 2
+when.int_limit = 16
+then.ok = true
+then.error_code = ""
+then.int_output = 6
+then.int_secondary = 4
+then.bool_output = true
+
+[cases.bvh-parallel-neg-zero-ray-hit-distance-and-miss]
+at = ["unit"]
+writes = []
+when.operation = "bvh_ray_hit"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 4
+then.int_tertiary = 0
+then.items = [1, 3]
+
+[cases.bvh-zero-direction-ray-rejected]
+at = ["unit"]
+writes = []
+when.operation = "bvh_zero_ray"
+then.ok = false
+then.error_code = "21003"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:7709b40b0e2f"
+assurance_ref = "dr2a:6d4a9b5c4add"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

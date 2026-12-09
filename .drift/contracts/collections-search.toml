@@ -1,0 +1,127 @@
+drift = "0.3"
+id = "collections-search"
+intent = "Verify validated SortedView bounds, Eytzinger and ImplicitBTree smallest-index duplicate parity, zero-value rejection, and collation-explicit PrefixIndex ranges in collections.search."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.search"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["search/**"]
+
+[cases.sorted-view-unsorted-input-rejected]
+at = ["unit"]
+writes = []
+when.operation = "sorted_view_unsorted"
+when.samples = [10, 30, 20, 40]
+then.ok = false
+then.error_code = "21103"
+then.category = "invalid_input"
+
+[cases.sorted-view-bounds-and-equal-range]
+at = ["unit"]
+writes = []
+when.operation = "sorted_view_bounds"
+when.samples = [10, 20, 20, 20, 30, 50]
+when.int_input = 20
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 4
+then.int_tertiary = 1
+
+[cases.sorted-view-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "sorted_view_zero_value"
+then.ok = false
+then.error_code = "21102"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.eytzinger-duplicate-first-index-parity]
+at = ["unit"]
+writes = []
+when.operation = "eytzinger_duplicates"
+when.samples = [1, 2, 2, 2, 2, 3]
+when.int_input = 2
+when.int_arg = 4
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 1
+then.int_tertiary = 6
+then.bool_output = false
+
+[cases.implicit-btree-invalid-block-len-rejected]
+at = ["unit"]
+writes = []
+when.operation = "implicit_btree_bad_block"
+when.int_input = 1
+when.samples = [1, 2, 3]
+then.ok = false
+then.error_code = "21101"
+then.category = "invalid_input"
+
+[cases.implicit-btree-duplicate-first-index-parity]
+at = ["unit"]
+writes = []
+when.operation = "implicit_btree_duplicates"
+when.int_input = 2
+when.samples = [1, 2, 2, 2, 2, 3]
+when.int_arg = 2
+when.int_extra = 0
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 1
+then.int_tertiary = 0
+then.bool_output = false
+
+[cases.prefix-index-unset-collation-rejected]
+at = ["unit"]
+writes = []
+when.operation = "prefix_unset_collation"
+then.ok = false
+then.error_code = "21101"
+then.category = "invalid_input"
+
+[cases.prefix-index-byte-lex-range]
+at = ["unit"]
+writes = []
+when.operation = "prefix_byte_lex"
+when.text_arg = "app"
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 3
+
+[cases.prefix-index-ascii-ci-range]
+at = ["unit"]
+writes = []
+when.operation = "prefix_ascii_ci"
+when.text_arg = "app"
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.int_secondary = 3
+
+[cases.prefix-index-invalid-utf8-rejected]
+at = ["unit"]
+writes = []
+when.operation = "prefix_invalid_utf8"
+when.samples = [255, 128]
+then.ok = false
+then.error_code = "21105"
+then.category = "invalid_input"
+
+[approval]
+behavior_ref = "dr2b:3d4ba332a6c1"
+assurance_ref = "dr2a:74e3844e259f"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

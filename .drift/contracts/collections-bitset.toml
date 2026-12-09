@@ -1,0 +1,143 @@
+drift = "0.3"
+id = "collections-bitset"
+intent = "Verify BitSet trailing-bit masking, exact set algebra, zero-value rejection, Roaring Bitmap canonical container transitions, and owned RankIndex/SelectIndex Galois inverse in collections.bitset."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.bitset"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["bitset/**"]
+
+[cases.bitset-bounds-and-trailing-mask]
+at = ["unit"]
+writes = []
+when.operation = "bitset_bounds"
+when.int_limit = 10
+when.samples = [0, 3, 9]
+when.int_arg = 10
+then.ok = false
+then.error_code = "20303"
+then.category = "invalid_input"
+then.int_output = 3
+then.items = [0, 3, 9]
+
+[cases.bitset-universe-mismatch-rejected]
+at = ["unit"]
+writes = []
+when.operation = "bitset_mismatch"
+when.int_input = 16
+when.int_arg = 32
+then.ok = false
+then.error_code = "20304"
+then.category = "invalid_input"
+
+[cases.bitset-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "bitset_zero_value"
+when.int_input = 0
+then.ok = false
+then.error_code = "20302"
+then.category = "invalid_input"
+
+[cases.bitset-set-algebra-exact-members]
+at = ["unit"]
+writes = []
+when.operation = "bitset_algebra"
+when.int_limit = 70
+when.samples = [1, 5, 64, 69]
+when.int_arg = 68
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 5
+then.int_tertiary = 2
+then.items = [5, 64]
+
+[cases.bitmap-roaring-canonical-promotion-and-demotion]
+at = ["unit"]
+writes = []
+when.operation = "bitmap_canonical"
+when.int_limit = 16
+when.int_input = 4097
+then.ok = true
+then.error_code = ""
+then.int_output = 4097
+then.int_secondary = 4096
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.bitmap-max-containers-rejected]
+at = ["unit"]
+writes = []
+when.operation = "bitmap_max_containers"
+when.int_limit = 1
+when.int_input = 1
+when.int_arg = 70000
+then.ok = false
+then.error_code = "20305"
+then.category = "limit_exceeded"
+then.int_output = 1
+
+[cases.bitmap-set-operations-multi-container]
+at = ["unit"]
+writes = []
+when.operation = "bitmap_set_ops"
+when.int_limit = 16
+when.samples = [1, 70000, 140000]
+when.int_extra = 210000
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 4
+then.int_tertiary = 1
+then.items = [70000, 140000]
+
+[cases.rank-index-half-open-and-oob]
+at = ["unit"]
+writes = []
+when.operation = "rank_index_bounds"
+when.int_limit = 16
+when.samples = [1, 4, 15]
+when.int_arg = 17
+then.ok = false
+then.error_code = "20303"
+then.category = "invalid_input"
+then.int_output = 2
+then.int_secondary = 3
+
+[cases.select-index-kth-and-none]
+at = ["unit"]
+writes = []
+when.operation = "select_index"
+when.int_limit = 130
+when.samples = [2, 65, 129]
+when.int_arg = 3
+then.ok = true
+then.error_code = ""
+then.int_output = 65
+then.bool_output = false
+then.items = [2, 65, 129]
+
+[cases.rank-select-survives-source-destroy]
+at = ["unit"]
+writes = []
+when.operation = "rank_select_after_destroy"
+when.int_limit = 128
+when.samples = [0, 7, 63, 64, 127]
+then.ok = true
+then.error_code = ""
+then.int_output = 5
+then.bool_output = true
+
+[approval]
+behavior_ref = "dr2b:dd6bc0db8df8"
+assurance_ref = "dr2a:99873a562c63"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

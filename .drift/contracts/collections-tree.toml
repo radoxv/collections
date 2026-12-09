@@ -1,0 +1,138 @@
+drift = "0.3"
+id = "collections-tree"
+intent = "Verify BTree split/merge half-open ranges, range_into buffer discipline, owning BTreeRangeIter invalidation, RadixTree longest prefix, IntervalTree duplicate-endpoint overlap/remove, Heap priority, and zero-value rejection in collections.tree."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.tree"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["tree/**"]
+
+[cases.btree-split-merge-and-half-open-range]
+at = ["unit"]
+writes = []
+when.operation = "btree_range"
+when.int_input = 2
+when.int_limit = 32
+when.samples = [50, 10, 40, 20, 30, 60, 70, 80]
+when.int_arg = 20
+when.int_extra = 60
+then.ok = true
+then.error_code = ""
+then.int_output = 7
+then.items = [20, 30, 40, 50]
+
+[cases.btree-range-into-buffer-too-small-atomic]
+at = ["unit"]
+writes = []
+when.operation = "btree_range_into_small"
+when.int_input = 2
+when.samples = [10, 20, 30]
+when.int_arg = 2
+then.ok = false
+then.error_code = "20510"
+then.category = "invalid_input"
+then.items = [99, 99]
+
+[cases.btree-iterator-invalidated-after-mutation]
+at = ["unit"]
+writes = []
+when.operation = "btree_iter_invalidated"
+when.int_input = 2
+when.int_limit = 16
+when.samples = [10, 20, 30]
+when.int_extra = 25
+then.ok = false
+then.error_code = "20507"
+then.category = "conflict"
+then.int_output = 10
+
+[cases.btree-invalid-range-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "btree_invalid_range"
+when.int_input = 50
+when.int_arg = 20
+then.ok = false
+then.error_code = "20506"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.radix-tree-path-split-and-longest-prefix]
+at = ["unit"]
+writes = []
+when.operation = "radix_longest_prefix"
+when.text_arg = "/api/v1/users/42"
+then.ok = true
+then.error_code = ""
+then.int_output = 13
+then.int_secondary = 200
+then.int_tertiary = 3
+
+[cases.radix-tree-remove-updates-longest-prefix]
+at = ["unit"]
+writes = []
+when.operation = "radix_remove"
+when.text_arg = "/api/v1/users/42"
+then.ok = true
+then.error_code = ""
+then.int_output = 7
+then.int_secondary = 100
+then.int_tertiary = 2
+
+[cases.interval-tree-invalid-interval-rejected]
+at = ["unit"]
+writes = []
+when.operation = "interval_invalid"
+when.int_input = 10
+when.int_arg = 10
+then.ok = false
+then.error_code = "20506"
+then.category = "invalid_input"
+
+[cases.interval-tree-duplicate-endpoints-and-double-remove]
+at = ["unit"]
+writes = []
+when.operation = "interval_overlap_remove"
+when.int_input = 12
+when.int_arg = 18
+then.ok = false
+then.error_code = "20505"
+then.category = "not_found"
+then.int_output = 2
+then.int_secondary = 1
+then.items = [2]
+
+[cases.heap-priority-order-replace-and-cap]
+at = ["unit"]
+writes = []
+when.operation = "heap_ops"
+when.int_limit = 4
+when.samples = [30, 10, 40, 20, 50]
+when.int_extra = 15
+then.ok = false
+then.error_code = "20503"
+then.category = "limit_exceeded"
+then.int_output = 10
+then.items = [15, 20, 30, 40]
+
+[cases.heap-replace-top-empty-rejected]
+at = ["unit"]
+writes = []
+when.operation = "heap_replace_empty"
+when.int_input = 5
+then.ok = false
+then.error_code = "20508"
+then.category = "not_found"
+
+[approval]
+behavior_ref = "dr2b:e3db80558a62"
+assurance_ref = "dr2a:b1825f6375a9"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

@@ -1,0 +1,134 @@
+drift = "0.3"
+id = "collections-queue"
+intent = "Verify local bounded Ring FIFO and error atomicity, concurrent Queue try/blocking/cancel/timeout/context-check/close-drain separation, and SpscQueue/MpscQueue (including capacity 1) semantics in collections.queue."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.queue"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["queue/**"]
+
+[cases.ring-non-power-of-two-fifo-and-wrap]
+at = ["unit"]
+writes = []
+when.operation = "ring_fifo_wrap"
+when.int_limit = 3
+when.samples = [1, 2, 3, 4, 5]
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 2
+then.items = [3, 4, 5]
+
+[cases.ring-push-full-error-atomic]
+at = ["unit"]
+writes = []
+when.operation = "ring_full_atomic"
+when.int_limit = 3
+when.samples = [10, 20, 30, 40]
+then.ok = false
+then.error_code = "20203"
+then.category = "limit_exceeded"
+then.int_output = 3
+then.items = [10, 20, 30]
+
+[cases.ring-zero-capacity-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "ring_invalid_and_zero"
+when.int_limit = 0
+then.ok = false
+then.error_code = "20201"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.queue-try-push-full-and-try-pop-empty-non-error]
+at = ["unit"]
+writes = []
+when.operation = "queue_try_full_empty"
+when.int_limit = 2
+when.samples = [11, 22, 33]
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.bool_secondary = false
+then.items = [11, 22]
+
+[cases.queue-close-rejects-push-and-drains-fifo]
+at = ["unit"]
+writes = []
+when.operation = "queue_close_drain"
+when.int_limit = 4
+when.samples = [7, 8, 9]
+when.int_extra = 99
+then.ok = false
+then.error_code = "20204"
+then.category = "closed"
+then.bool_output = true
+then.items = [7, 8, 9]
+
+[cases.queue-blocking-push-and-pop-succeed]
+at = ["unit"]
+writes = []
+when.operation = "queue_blocking_roundtrip"
+when.int_limit = 2
+when.int_input = 42
+then.ok = true
+then.error_code = ""
+then.int_output = 42
+then.int_secondary = 0
+
+[cases.queue-pop-canceled-context-rejected]
+at = ["unit"]
+writes = []
+when.operation = "queue_pop_canceled"
+when.int_limit = 2
+then.ok = false
+then.error_code = "20205"
+then.category = "canceled"
+
+[cases.queue-push-deadline-exceeded-rejected]
+at = ["unit"]
+writes = []
+when.operation = "queue_push_timeout"
+when.int_limit = 1
+when.int_input = 55
+when.int_arg = 66
+then.ok = false
+then.error_code = "20206"
+then.category = "timeout"
+then.int_output = 1
+
+[cases.queue-uninitialized-context-rejected]
+at = ["unit"]
+writes = []
+when.operation = "queue_invalid_context"
+when.int_limit = 2
+when.int_input = 7
+then.ok = false
+then.error_code = "20209"
+then.category = "invalid_input"
+
+[cases.spsc-and-mpsc-cap1-wrap-close-drain]
+at = ["unit"]
+writes = []
+when.operation = "spsc_mpsc_cap1_drain"
+when.int_limit = 3
+when.samples = [10, 20, 30, 40]
+then.ok = false
+then.error_code = "20204"
+then.category = "closed"
+then.bool_output = true
+then.items = [10, 20, 30, 40]
+
+[approval]
+behavior_ref = "dr2b:2e4522433096"
+assurance_ref = "dr2a:bc60e9451227"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

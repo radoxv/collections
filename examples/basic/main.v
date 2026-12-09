@@ -1,0 +1,187 @@
+module main
+
+import base.context as bctx
+import base.errors
+import collections
+import collections.bitset
+import collections.cache
+import collections.hash
+import collections.persistent
+import collections.probability
+import collections.queue
+import collections.search
+import collections.slots
+import collections.spatial
+import collections.text
+import collections.tree
+
+fn check_fixed_push(mut fv collections.FixedVec[int], val int) ! {
+	ok := fv.try_push(val)!
+	assert ok && fv.len() == 1
+}
+
+fn check_queue_push(mut q queue.Queue[int], val int) ! {
+	ok := q.try_push(val)!
+	assert ok
+}
+
+fn cache_put(mut c cache.Cache[u64, int], key u64, val int) ! {
+	admitted := c.set(key, val, 1, cache.no_expiry())!
+	assert admitted
+}
+
+fn run_tour() ! {
+	// 1. Root collections: FixedVec & Deque
+	mut fv := collections.new_fixed_vec[int](4)!
+	defer {
+		fv.destroy()
+	}
+	check_fixed_push(mut fv, 10)!
+
+	// 2. Generational SlotMap
+	mut store := slots.new_slot_map[int](slots.SlotMapConfig{
+		capacity:       8
+		max_generation: 16
+		wrap_policy:    .retire_slot
+		zero_on_remove: true
+	})!
+	defer {
+		store.destroy()
+	}
+	h := store.insert(42)!
+	assert store.get(h) or { -1 } == 42
+
+	// 3. Local Ring & concurrent bounded Queue
+	mut ring := queue.new_ring[int](4)!
+	defer {
+		ring.destroy()
+	}
+	ring.push(100)!
+	assert ring.pop() or { -1 } == 100
+
+	mut q := queue.new_queue[int](queue.QueueConfig{
+		capacity:    4
+		zero_on_pop: true
+	})!
+	defer {
+		q.destroy()
+	}
+	check_queue_push(mut q, 7)!
+	q.close()
+	popped, has_item := q.try_pop()!
+	assert has_item && popped == 7
+
+	// 4. BitSet & Roaring Bitmap
+	mut bs := bitset.new_bit_set(64)!
+	defer {
+		bs.destroy()
+	}
+	bs.set(5)!
+	bs.set(60)!
+	assert bs.count() == 2
+
+	// 5. Keyed SipHash-2-4 HashMap
+	seed := hash.HashSeed{
+		k0: 0x0706050403020100
+		k1: 0x0f0e0d0c0b0a0908
+	}
+	mut hm := hash.new_hash_map[u64, int](hash.HashMapConfig{
+		initial_cap:  8
+		max_cap:      64
+		max_load_num: 3
+		max_load_den: 4
+		seed:         seed
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		hm.destroy()
+	}
+	hm.insert(1, 99)!
+	assert hm.get(1) or { -1 } == 99
+
+	// 6. Ordered Heap
+	mut hp := tree.new_heap[int](tree.HeapConfig{
+		initial_cap: 4
+		max_cap:     16
+	}, collections.compare_int)!
+	defer {
+		hp.destroy()
+	}
+	hp.push(30)!
+	hp.push(10)!
+	assert hp.pop() or { -1 } == 10
+
+	// 7. Monotonic-clock bounded Cache
+	mut c := cache.new_cache[u64, int](cache.CacheConfig{
+		max_entries: 4
+		max_weight:  64
+		admission:   .always_admit
+		seed:        seed
+		clock:       bctx.system_monotonic_source()
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		c.destroy()
+	}
+	cache_put(mut c, 1, 123)!
+	assert c.get(1) or { -1 } == 123
+
+	// 8. UTF-8 TextIndex
+	mut ti := text.new_text_index('hi\na€b\n')!
+	defer {
+		ti.destroy()
+	}
+	lp := ti.line_at(7)!
+	assert lp.line == 1 && lp.col_runes == 2
+
+	// 9. Seeded Bloom filter
+	mut bf := probability.new_bloom(probability.BloomConfig{
+		bit_count:  128
+		hash_count: 3
+		seed:       seed
+	})!
+	defer {
+		bf.destroy()
+	}
+	key_bytes := [u8(`k`), `1`]
+	defer {
+		unsafe { key_bytes.free() }
+	}
+	bf.add(key_bytes)!
+	assert bf.maybe_contains(key_bytes)
+
+	// 10. PersistentVector snapshot immutability
+	mut v0 := persistent.new_vector[int](persistent.PersistentVectorConfig{
+		max_entries: 16
+	})!
+	defer {
+		v0.destroy()
+	}
+	mut v1 := v0.append(55)!
+	defer {
+		v1.destroy()
+	}
+	assert v0.len() == 0 && v1.len() == 1 && v1.at(0)! == 55
+
+	// 11. Checked Morton Z-order
+	assert spatial.morton2(3, 5) == 39
+
+	// 12. Validated SortedView
+	mut sorted := []int{cap: 3}
+	sorted << 10
+	sorted << 20
+	sorted << 30
+	defer {
+		unsafe { sorted.free() }
+	}
+	sv := search.new_sorted_view[int](sorted, collections.compare_int)!
+	assert sv.lower_bound(20) == 1
+
+	println('radoxv/collections tour passed')
+}
+
+fn main() {
+	run_tour() or {
+		errors.destroy_error(err)
+		eprintln('collections tour failed')
+		exit(1)
+	}
+}

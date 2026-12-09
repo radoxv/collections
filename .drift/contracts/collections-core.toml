@@ -1,0 +1,146 @@
+drift = "0.3"
+id = "collections-core"
+intent = "Verify bounded FixedVec error atomicity, SmallVec inline-to-spill and copy_into buffer discipline, Deque wrap-around growth, FlatMap sorted uniqueness, and zero-value fail-closed in root module collections."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["collections.v", "collections_test.v", "collections_laws_test.v"]
+
+[cases.fixed-vec-push-full-error-atomic]
+at = ["unit"]
+writes = []
+when.operation = "fixed_vec_full_atomic"
+when.int_limit = 3
+when.samples = [10, 20, 30, 40]
+then.ok = false
+then.error_code = "20003"
+then.category = "limit_exceeded"
+then.int_output = 3
+then.items = [10, 20, 30]
+
+[cases.fixed-vec-try-push-and-swap-remove]
+at = ["unit"]
+writes = []
+when.operation = "fixed_vec_try_push_swap_remove"
+when.int_limit = 3
+when.samples = [5, 15, 25]
+when.int_arg = 0
+when.int_extra = 99
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 5
+then.items = [25, 15]
+
+[cases.fixed-vec-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "fixed_vec_zero_value"
+when.int_input = 1
+then.ok = false
+then.error_code = "20002"
+then.category = "invalid_input"
+
+[cases.small-vec-inline-to-spill-and-clear]
+at = ["unit"]
+writes = []
+when.operation = "small_vec_spill"
+when.int_input = 4
+when.int_limit = 8
+when.samples = [1, 2, 3, 4, 5, 6]
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.bool_secondary = true
+then.int_output = 6
+then.items = [1, 2, 3, 4, 5, 6]
+
+[cases.small-vec-max-cap-rejected]
+at = ["unit"]
+writes = []
+when.operation = "small_vec_max_cap"
+when.int_input = 2
+when.int_limit = 4
+when.samples = [1, 2, 3, 4, 5]
+then.ok = false
+then.error_code = "20003"
+then.category = "limit_exceeded"
+then.int_output = 4
+then.items = [1, 2, 3, 4]
+
+[cases.small-vec-copy-into-buffer-too-small-atomic]
+at = ["unit"]
+writes = []
+when.operation = "small_vec_copy_into_small"
+when.samples = [1, 2, 3]
+when.int_input = 2
+when.int_arg = 88
+when.int_extra = 99
+then.ok = false
+then.error_code = "20009"
+then.category = "invalid_input"
+then.items = [88, 99]
+
+[cases.deque-wrap-around-growth-and-order]
+at = ["unit"]
+writes = []
+when.operation = "deque_wrap"
+when.int_input = 3
+when.int_limit = 5
+when.samples = [10, 20, 30, 40]
+when.int_extra = 5
+then.ok = true
+then.error_code = ""
+then.int_output = 10
+then.int_secondary = 4
+then.items = [5, 20, 30, 40]
+
+[cases.deque-invalid-config-rejected]
+at = ["unit"]
+writes = []
+when.operation = "deque_invalid_config"
+when.int_input = 8
+when.int_limit = 4
+then.ok = false
+then.error_code = "20001"
+then.category = "invalid_input"
+
+[cases.flat-map-sorted-and-duplicate-rejected]
+at = ["unit"]
+writes = []
+when.operation = "flat_map_duplicate"
+when.int_limit = 8
+when.samples = [30, 10, 20, 10]
+then.ok = false
+then.error_code = "20005"
+then.category = "conflict"
+then.int_output = 3
+then.items = [10, 20, 30]
+
+[cases.flat-map-replace-and-remove]
+at = ["unit"]
+writes = []
+when.operation = "flat_map_ops"
+when.int_limit = 8
+when.samples = [10, 20, 30]
+when.int_input = 20
+when.int_arg = 250
+then.ok = true
+then.error_code = ""
+then.int_output = 200
+then.int_secondary = 250
+then.items = [10, 30]
+
+[approval]
+behavior_ref = "dr2b:4429ff8d8e17"
+assurance_ref = "dr2a:622c2110c567"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

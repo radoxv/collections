@@ -1,0 +1,141 @@
+drift = "0.3"
+id = "collections-cache"
+intent = "Verify weight-bounded LruCache recency and peek isolation, TinyLfuPolicy admission rejection, monotonic-clock TTL Cache expiry and high-water mark, CacheStats conservation, and zero-value rejection in collections.cache."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.cache"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["cache/**"]
+
+[cases.lru-recency-promotion-and-weight-eviction]
+at = ["unit"]
+writes = []
+when.operation = "lru_eviction"
+when.int_limit = 3
+when.int_extra = 6
+when.samples = [1, 2, 3, 4]
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 6
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.lru-peek-preserves-recency]
+at = ["unit"]
+writes = []
+when.operation = "lru_peek_no_promote"
+when.int_limit = 2
+when.int_extra = 4
+then.ok = true
+then.error_code = ""
+then.int_output = 10
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.lru-oversized-weight-rejected-atomically]
+at = ["unit"]
+writes = []
+when.operation = "lru_oversized"
+when.int_limit = 4
+when.int_extra = 10
+when.int_input = 11
+then.ok = false
+then.error_code = "20603"
+then.category = "invalid_input"
+then.int_output = 1
+then.int_secondary = 4
+
+[cases.tiny-lfu-frequency-admission-and-halving]
+at = ["unit"]
+writes = []
+when.operation = "tiny_lfu_admit"
+when.int_input = 16
+when.int_limit = 20
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.cache-tiny-lfu-rejects-cold-candidate]
+at = ["unit"]
+writes = []
+when.operation = "cache_tiny_lfu_reject"
+when.int_limit = 1
+when.int_extra = 4
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.bool_secondary = true
+then.int_output = 1
+
+[cases.cache-unset-admission-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cache_unset_admission"
+when.int_limit = 4
+then.ok = false
+then.error_code = "20601"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.cache-monotonic-ttl-lazy-and-sweep-expiry]
+at = ["unit"]
+writes = []
+when.operation = "cache_ttl_expiry"
+when.int_input = 1000
+when.int_arg = 500
+when.int_limit = 1500
+then.ok = true
+then.error_code = ""
+then.int_output = 1
+then.int_secondary = 0
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.cache-backwards-clock-expire-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cache_clock_regression"
+when.int_input = 2000
+when.int_arg = 1999
+then.ok = false
+then.error_code = "20605"
+then.category = "invalid_input"
+then.int_output = 1
+
+[cases.cache-unset-expiry-mode-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cache_unset_expiry"
+when.int_limit = 4
+then.ok = false
+then.error_code = "20604"
+then.category = "invalid_input"
+then.int_output = 0
+
+[cases.cache-stats-accounting-conservation]
+at = ["unit"]
+writes = []
+when.operation = "cache_stats_conservation"
+when.int_limit = 2
+when.int_extra = 4
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 1
+then.int_tertiary = 1
+then.bool_output = true
+
+[approval]
+behavior_ref = "dr2b:b19bb994b7c7"
+assurance_ref = "dr2a:92d97b760857"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z

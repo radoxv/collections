@@ -1,0 +1,143 @@
+drift = "0.3"
+id = "collections-persistent"
+intent = "Verify snapshot immutability, structural-sharing teardown order independence, empty-pop and OOB errors, zero-value rejection, and freeze-once Transient builders in collections.persistent."
+
+[use]
+profile = "collections-api@1"
+
+[scope]
+surface = "collections.persistent"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["persistent/**"]
+
+[cases.persistent-map-with-preserves-prior-snapshot]
+at = ["unit"]
+writes = []
+when.operation = "pmap_with"
+when.int_limit = 64
+when.samples = [1, 2, 3]
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 3
+then.bool_output = false
+then.bool_secondary = true
+
+[cases.persistent-map-without-preserves-prior-snapshot]
+at = ["unit"]
+writes = []
+when.operation = "pmap_without"
+when.int_limit = 64
+when.samples = [10, 20, 30]
+when.int_arg = 20
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.int_secondary = 2
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.persistent-map-reverse-order-destroy-safety]
+at = ["unit"]
+writes = []
+when.operation = "pmap_reverse_destroy"
+when.int_limit = 64
+when.samples = [1, 2, 3, 4]
+then.ok = true
+then.error_code = ""
+then.int_output = 4
+then.bool_output = true
+
+[cases.persistent-vector-append-with-at-pop-immutability]
+at = ["unit"]
+writes = []
+when.operation = "pvec_immutability"
+when.int_limit = 128
+when.samples = [10, 20, 30]
+when.int_arg = 99
+then.ok = true
+then.error_code = ""
+then.int_output = 20
+then.int_secondary = 99
+then.int_tertiary = 2
+then.items = [10, 99, 30]
+
+[cases.persistent-vector-oob-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pvec_oob"
+when.int_limit = 16
+when.int_input = 5
+then.ok = false
+then.error_code = "20904"
+then.category = "invalid_input"
+then.int_output = 2
+then.bool_output = true
+
+[cases.persistent-vector-pop-empty-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pvec_pop_empty"
+when.int_limit = 16
+then.ok = false
+then.error_code = "20905"
+then.category = "not_found"
+
+[cases.persistent-set-with-and-without-immutability]
+at = ["unit"]
+writes = []
+when.operation = "pset_immutability"
+when.int_limit = 32
+when.samples = [7, 8, 9]
+when.int_arg = 8
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.int_secondary = 2
+then.bool_output = true
+then.bool_secondary = false
+
+[cases.transient-vector-freeze-and-post-freeze-rejected]
+at = ["unit"]
+writes = []
+when.operation = "tvec_freeze"
+when.int_limit = 32
+when.samples = [1, 2, 3, 4]
+then.ok = false
+then.error_code = "20906"
+then.category = "conflict"
+then.int_output = 4
+then.items = [1, 2, 3, 4]
+
+[cases.transient-map-freeze-and-post-freeze-rejected]
+at = ["unit"]
+writes = []
+when.operation = "tmap_freeze"
+when.int_limit = 32
+when.samples = [11, 22, 33]
+then.ok = false
+then.error_code = "20906"
+then.category = "conflict"
+then.int_output = 3
+then.bool_output = true
+
+[cases.persistent-map-max-entries-rejected]
+at = ["unit"]
+writes = []
+when.operation = "pmap_max_entries"
+when.int_limit = 2
+when.samples = [1, 2, 3]
+then.ok = false
+then.error_code = "20903"
+then.category = "limit_exceeded"
+then.int_output = 2
+
+[approval]
+behavior_ref = "dr2b:af6e8be72acb"
+assurance_ref = "dr2a:4ab5dfd24e81"
+by = "Lukasz Radkiewicz"
+at = 2026-12-09T21:41:33Z
