@@ -67,7 +67,7 @@ fn test_law_static_search_layout_equivalence() ! {
 }
 
 fn brute_prefix_range(items []string, q string, coll Collation) IndexRange {
-	if items.len == 0 || q.len == 0 {
+	if items.len == 0 || q == '' {
 		return IndexRange{
 			start: 0
 			end:   items.len
