@@ -38,7 +38,10 @@ fn alloc_zeroed[T](count int, msg string) !&T {
 	if count <= 0 {
 		return errors.new_literal(err_overflow, .invalid_input, msg)
 	}
-	bytes_u64 := memory.checked_mul_u64(u64(count), u64(sizeof(T))) or {
+	mut bytes_u64 := u64(0)
+	if prod := memory.checked_mul_u64(u64(count), u64(sizeof(T))) {
+		bytes_u64 = prod
+	} else {
 		errors.destroy_error(err)
 		return errors.new_literal(err_overflow, .invalid_input, 'allocation size overflow')
 	}
