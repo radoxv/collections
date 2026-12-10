@@ -59,71 +59,77 @@ fn verify_bitset_against_ref(bs &BitSet, ref_bits []bool) ! {
 	}
 }
 
+fn check_boolean_algebra_universe(u int, mut rng LawRng) ! {
+	mut a := new_bit_set(u)!
+	mut b := new_bit_set(u)!
+	mut c := new_bit_set(u)!
+	mut ref_a := []bool{len: u}
+	mut ref_b := []bool{len: u}
+	mut ref_c := []bool{len: u}
+	defer {
+		unsafe {
+			ref_c.free()
+			ref_b.free()
+			ref_a.free()
+		}
+	}
+
+	populate_random_bitset(mut a, mut ref_a, mut rng)!
+	populate_random_bitset(mut b, mut ref_b, mut rng)!
+	populate_random_bitset(mut c, mut ref_c, mut rng)!
+
+	verify_bitset_against_ref(&a, ref_a)!
+	verify_bitset_against_ref(&b, ref_b)!
+
+	// Commutativity: A & B == B & A, A | B == B | A.
+	mut ab_inter := a.intersection(&b)!
+	mut ba_inter := b.intersection(&a)!
+	assert ab_inter.equals(&ba_inter)
+
+	mut ab_union := a.union_with(&b)!
+	mut ba_union := b.union_with(&a)!
+	assert ab_union.equals(&ba_union)
+
+	// Associativity: (A & B) & C == A & (B & C).
+	mut bc_inter := b.intersection(&c)!
+	mut lhs_assoc := ab_inter.intersection(&c)!
+	mut rhs_assoc := a.intersection(&bc_inter)!
+	assert lhs_assoc.equals(&rhs_assoc)
+
+	// Absorption: A | (A & B) == A, A & (A | B) == A.
+	mut abs1 := a.union_with(&ab_inter)!
+	assert abs1.equals(&a)
+	mut abs2 := a.intersection(&ab_union)!
+	assert abs2.equals(&a)
+
+	// Difference identity: (A \ B) | (A & B) == A.
+	mut diff_ab := a.difference(&b)!
+	mut recon := diff_ab.union_with(&ab_inter)!
+	assert recon.equals(&a)
+
+	recon.destroy()
+	diff_ab.destroy()
+	abs2.destroy()
+	abs1.destroy()
+	rhs_assoc.destroy()
+	lhs_assoc.destroy()
+	bc_inter.destroy()
+	ba_union.destroy()
+	ab_union.destroy()
+	ba_inter.destroy()
+	ab_inter.destroy()
+	c.destroy()
+	b.destroy()
+	a.destroy()
+}
+
 fn test_law_boolean_algebra_and_trailing_mask() ! {
 	mut rng := LawRng{
 		state: 0x9e3779b97f4a7c15
 	}
 	universes := [1, 7, 63, 64, 65, 130]!
 	for u in universes {
-		mut a := new_bit_set(u)!
-		mut b := new_bit_set(u)!
-		mut c := new_bit_set(u)!
-		mut ref_a := []bool{len: u}
-		mut ref_b := []bool{len: u}
-		mut ref_c := []bool{len: u}
-
-		populate_random_bitset(mut a, mut ref_a, mut rng)!
-		populate_random_bitset(mut b, mut ref_b, mut rng)!
-		populate_random_bitset(mut c, mut ref_c, mut rng)!
-
-		verify_bitset_against_ref(&a, ref_a)!
-		verify_bitset_against_ref(&b, ref_b)!
-
-		// Commutativity: A & B == B & A, A | B == B | A.
-		mut ab_inter := a.intersection(&b)!
-		mut ba_inter := b.intersection(&a)!
-		assert ab_inter.equals(&ba_inter)
-
-		mut ab_union := a.union_with(&b)!
-		mut ba_union := b.union_with(&a)!
-		assert ab_union.equals(&ba_union)
-
-		// Associativity: (A & B) & C == A & (B & C).
-		mut bc_inter := b.intersection(&c)!
-		mut lhs_assoc := ab_inter.intersection(&c)!
-		mut rhs_assoc := a.intersection(&bc_inter)!
-		assert lhs_assoc.equals(&rhs_assoc)
-
-		// Absorption: A | (A & B) == A, A & (A | B) == A.
-		mut abs1 := a.union_with(&ab_inter)!
-		assert abs1.equals(&a)
-		mut abs2 := a.intersection(&ab_union)!
-		assert abs2.equals(&a)
-
-		// Difference identity: (A \ B) | (A & B) == A.
-		mut diff_ab := a.difference(&b)!
-		mut recon := diff_ab.union_with(&ab_inter)!
-		assert recon.equals(&a)
-
-		recon.destroy()
-		diff_ab.destroy()
-		abs2.destroy()
-		abs1.destroy()
-		rhs_assoc.destroy()
-		lhs_assoc.destroy()
-		bc_inter.destroy()
-		ba_union.destroy()
-		ab_union.destroy()
-		ba_inter.destroy()
-		ab_inter.destroy()
-		unsafe {
-			ref_c.free()
-			ref_b.free()
-			ref_a.free()
-		}
-		c.destroy()
-		b.destroy()
-		a.destroy()
+		check_boolean_algebra_universe(u, mut rng)!
 	}
 }
 

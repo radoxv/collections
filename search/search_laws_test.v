@@ -16,6 +16,48 @@ fn (mut r Lcg) next_int(bound int) int {
 	return int(r.next_u32() % u32(bound))
 }
 
+fn check_static_search_layout_n(n int, block_lens []int, mut rng Lcg) ! {
+	mut arr := []int{cap: n}
+	defer {
+		unsafe { arr.free() }
+	}
+	mut cur := -20
+	for _ in 0 .. n {
+		// Include frequent duplicates (delta 0) and gaps (delta 1..3)
+		cur += rng.next_int(4)
+		arr << cur
+	}
+
+	sv := new_sorted_view[int](arr, collections.compare_int)!
+	mut ey := new_eytzinger[int](arr, collections.compare_int)!
+
+	// Probe every value from min-2 to max+2 (covering below-min, present, duplicate, between, above-max)
+	lo_probe := if n == 0 { -5 } else { arr[0] - 2 }
+	hi_probe := if n == 0 { 5 } else { arr[n - 1] + 2 }
+
+	for k := lo_probe; k <= hi_probe; k++ {
+		sv_lb := sv.lower_bound(k)
+		sv_f := sv.find(k)
+		sv_c := sv.contains(k)
+
+		assert ey.lower_bound(k) == sv_lb
+		assert ey.find(k) == sv_f
+		assert ey.contains(k) == sv_c
+	}
+
+	for bl in block_lens {
+		mut bt := new_implicit_btree[int](arr, bl, collections.compare_int)!
+		for k := lo_probe; k <= hi_probe; k++ {
+			assert bt.lower_bound(k) == sv.lower_bound(k)
+			assert bt.find(k) == sv.find(k)
+			assert bt.contains(k) == sv.contains(k)
+		}
+		bt.destroy()
+	}
+
+	ey.destroy()
+}
+
 fn test_law_static_search_layout_equivalence() ! {
 	mut rng := Lcg{
 		state: 0x20261209_5eed_1234
@@ -26,43 +68,7 @@ fn test_law_static_search_layout_equivalence() ! {
 	}
 
 	for n in 0 .. 101 {
-		mut arr := []int{cap: n}
-		mut cur := -20
-		for _ in 0 .. n {
-			// Include frequent duplicates (delta 0) and gaps (delta 1..3)
-			cur += rng.next_int(4)
-			arr << cur
-		}
-
-		sv := new_sorted_view[int](arr, collections.compare_int)!
-		mut ey := new_eytzinger[int](arr, collections.compare_int)!
-
-		// Probe every value from min-2 to max+2 (covering below-min, present, duplicate, between, above-max)
-		lo_probe := if n == 0 { -5 } else { arr[0] - 2 }
-		hi_probe := if n == 0 { 5 } else { arr[n - 1] + 2 }
-
-		for k := lo_probe; k <= hi_probe; k++ {
-			sv_lb := sv.lower_bound(k)
-			sv_f := sv.find(k)
-			sv_c := sv.contains(k)
-
-			assert ey.lower_bound(k) == sv_lb
-			assert ey.find(k) == sv_f
-			assert ey.contains(k) == sv_c
-		}
-
-		for bl in block_lens {
-			mut bt := new_implicit_btree[int](arr, bl, collections.compare_int)!
-			for k := lo_probe; k <= hi_probe; k++ {
-				assert bt.lower_bound(k) == sv.lower_bound(k)
-				assert bt.find(k) == sv.find(k)
-				assert bt.contains(k) == sv.contains(k)
-			}
-			bt.destroy()
-		}
-
-		ey.destroy()
-		unsafe { arr.free() }
+		check_static_search_layout_n(n, block_lens, mut rng)!
 	}
 }
 

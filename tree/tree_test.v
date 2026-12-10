@@ -7,97 +7,104 @@ fn cmp_rev_int(a int, b int) int {
 	return collections.compare_int(b, a)
 }
 
+fn check_btree_order(ord int) ! {
+	mut bt := new_btree[int, int](BTreeConfig{
+		order:       ord
+		max_entries: 128
+	}, collections.compare_int)!
+	for i in 1 .. 61 {
+		bt.insert(i * 10, i * 100)!
+	}
+	assert bt.len() == 60
+	assert bt.contains(300)
+	assert (bt.get(300) or { -1 }) == 3000
+
+	// Duplicate insert fails with err_duplicate_key.
+	if _ := bt.insert(300, 999) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_duplicate_key
+		errors.destroy_error(err)
+	}
+
+	// set upserts existing key.
+	bt.set(300, 3333)!
+	assert (bt.get(300) or { -1 }) == 3333
+
+	// Remove keys in interleaved order to exercise borrow and merge paths.
+	for i := 1; i <= 60; i += 2 {
+		v := bt.remove(i * 10) or { -1 }
+		assert v == i * 100
+	}
+	assert bt.len() == 30
+	assert !bt.contains(10)
+	assert bt.remove(10) == none
+
+	// Half-open [200, 400) -> 200, 220, ..., 380 (10 items).
+	mut out := []TreeEntry[int, int]{len: 12, init: TreeEntry[int, int]{
+		key:   -99
+		value: -99
+	}}
+	defer {
+		unsafe { out.free() }
+	}
+	n := bt.range_into(200, 400, mut out)!
+	assert n == 10
+	for j in 0 .. 10 {
+		expected_k := (j * 2 + 20) * 10
+		assert out[j].key == expected_k
+		expected_v := if expected_k == 300 { 3333 } else { expected_k * 10 }
+		assert out[j].value == expected_v
+	}
+	assert out[10].key == -99
+	assert out[11].key == -99
+
+	// Buffer too small fails atomically leaving sentinels intact.
+	mut small := []TreeEntry[int, int]{len: 4, init: TreeEntry[int, int]{
+		key:   -77
+		value: -77
+	}}
+	if _ := bt.range_into(200, 400, mut small) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_buffer_too_small
+		errors.destroy_error(err)
+	}
+	for e in small {
+		assert e.key == -77
+		assert e.value == -77
+	}
+	unsafe {
+		small.free()
+	}
+
+	// Invalid range lo > hi fails with err_invalid_range.
+	mut empty_out := []TreeEntry[int, int]{}
+	if _ := bt.range_into(500, 100, mut empty_out) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_range
+		errors.destroy_error(err)
+	}
+	unsafe { empty_out.free() }
+
+	// Drain remaining keys so root collapses cleanly.
+	for i := 2; i <= 60; i += 2 {
+		if _ := bt.remove(i * 10) {
+		}
+	}
+	assert bt.is_empty()
+	bt.destroy()
+	bt.destroy()
+}
+
 fn test_btree_orders_split_merge_and_range() ! {
 	orders := [2, 3, 4]
 	defer {
 		unsafe { orders.free() }
 	}
 	for ord in orders {
-		mut bt := new_btree[int, int](BTreeConfig{
-			order:       ord
-			max_entries: 128
-		}, collections.compare_int)!
-		for i in 1 .. 61 {
-			bt.insert(i * 10, i * 100)!
-		}
-		assert bt.len() == 60
-		assert bt.contains(300)
-		assert (bt.get(300) or { -1 }) == 3000
-
-		// Duplicate insert fails with err_duplicate_key.
-		if _ := bt.insert(300, 999) {
-			assert false
-		} else {
-			assert errors.code_of(err) == err_duplicate_key
-			errors.destroy_error(err)
-		}
-
-		// set upserts existing key.
-		bt.set(300, 3333)!
-		assert (bt.get(300) or { -1 }) == 3333
-
-		// Remove keys in interleaved order to exercise borrow and merge paths.
-		for i := 1; i <= 60; i += 2 {
-			v := bt.remove(i * 10) or { -1 }
-			assert v == i * 100
-		}
-		assert bt.len() == 30
-		assert !bt.contains(10)
-		assert bt.remove(10) == none
-
-		// Half-open [200, 400) -> 200, 220, ..., 380 (10 items).
-		mut out := []TreeEntry[int, int]{len: 12, init: TreeEntry[int, int]{
-			key:   -99
-			value: -99
-		}}
-		n := bt.range_into(200, 400, mut out)!
-		assert n == 10
-		for j in 0 .. 10 {
-			expected_k := (j * 2 + 20) * 10
-			assert out[j].key == expected_k
-			expected_v := if expected_k == 300 { 3333 } else { expected_k * 10 }
-			assert out[j].value == expected_v
-		}
-		assert out[10].key == -99
-		assert out[11].key == -99
-
-		// Buffer too small fails atomically leaving sentinels intact.
-		mut small := []TreeEntry[int, int]{len: 4, init: TreeEntry[int, int]{
-			key:   -77
-			value: -77
-		}}
-		if _ := bt.range_into(200, 400, mut small) {
-			assert false
-		} else {
-			assert errors.code_of(err) == err_buffer_too_small
-			errors.destroy_error(err)
-		}
-		for e in small {
-			assert e.key == -77
-			assert e.value == -77
-		}
-		unsafe {
-			out.free()
-			small.free()
-		}
-
-		// Invalid range lo > hi fails with err_invalid_range.
-		mut empty_out := []TreeEntry[int, int]{}
-		if _ := bt.range_into(500, 100, mut empty_out) {
-			assert false
-		} else {
-			assert errors.code_of(err) == err_invalid_range
-			errors.destroy_error(err)
-		}
-		unsafe { empty_out.free() }
-
-		// Drain remaining keys so root collapses cleanly.
-		for i := 2; i <= 60; i += 2 {
-			_ = bt.remove(i * 10) or { -1 }
-		}
-		assert bt.is_empty()
-		bt.destroy()
-		bt.destroy()
+		check_btree_order(ord)!
 	}
 }
 

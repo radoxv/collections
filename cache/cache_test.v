@@ -214,11 +214,11 @@ fn test_tiny_lfu_policy_saturation_and_halving() ! {
 
 fn expect_cache_set_err(mut c Cache[u64, int], k u64, v int, w u64, exp ExpirySpec, want_code int) {
 	mut got_err := false
-	_ = c.set(k, v, w, exp) or {
+	if _ := c.set(k, v, w, exp) {
+	} else {
 		assert errors.code_of(err) == want_code
 		unsafe { err.free() }
 		got_err = true
-		false
 	}
 	assert got_err
 }
@@ -283,11 +283,11 @@ fn test_cache_ttl_expiry_and_admission() ! {
 
 	// ttl_expiry(0) rejected
 	mut ttl0_err := false
-	_ = ttl_expiry(0) or {
+	if _ := ttl_expiry(0) {
+	} else {
 		assert errors.code_of(err) == err_invalid_expiry
 		unsafe { err.free() }
 		ttl0_err = true
-		ExpirySpec{}
 	}
 	assert ttl0_err
 
@@ -329,11 +329,11 @@ fn test_cache_ttl_expiry_and_admission() ! {
 
 	// Backwards clock regression rejected atomically
 	mut reg_err := false
-	_ = c.expire(1499) or {
+	if _ := c.expire(1499) {
+	} else {
 		assert errors.code_of(err) == err_clock_regression
 		unsafe { err.free() }
 		reg_err = true
-		0
 	}
 	assert reg_err
 	assert c.len() == 1
@@ -385,9 +385,9 @@ fn cache_stress_worker(mut arg CacheWorkerArg) {
 		} else {
 			no_expiry()
 		}
-		_ = arg.cache.set(k, i, 1, exp) or {
+		if _ := arg.cache.set(k, i, 1, exp) {
+		} else {
 			unsafe { err.free() }
-			false
 		}
 		if _ := arg.cache.get(k) {
 			local_ok++

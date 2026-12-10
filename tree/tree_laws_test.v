@@ -43,6 +43,97 @@ fn btree_model_sort(mut model []BTreeModelEntry) {
 	}
 }
 
+fn check_btree_order_law(ord int, mut rng LcgRng) ! {
+	mut bt := new_btree[int, int](BTreeConfig{
+		order:       ord
+		max_entries: 128
+	}, collections.compare_int)!
+	mut model := []BTreeModelEntry{cap: 128}
+	mut out := []TreeEntry[int, int]{len: 128}
+	defer {
+		unsafe {
+			model.free()
+			out.free()
+		}
+	}
+
+	for step in 0 .. 400 {
+		op := rng.next_int(4)
+		key := rng.next_int(60)
+		val := step * 7 + rng.next_int(13)
+		if op == 0 {
+			idx := btree_model_find(model, key)
+			if idx < 0 {
+				bt.insert(key, val)!
+				model << BTreeModelEntry{
+					key: key
+					val: val
+				}
+			}
+		} else if op == 1 {
+			bt.set(key, val)!
+			idx := btree_model_find(model, key)
+			if idx < 0 {
+				model << BTreeModelEntry{
+					key: key
+					val: val
+				}
+			} else {
+				model[idx].val = val
+			}
+		} else if op == 2 {
+			got := bt.remove(key)
+			idx := btree_model_find(model, key)
+			if idx < 0 {
+				assert got == none
+			} else {
+				assert (got or { -1 }) == model[idx].val
+				model.delete(idx)
+			}
+		} else {
+			mut lo := rng.next_int(60)
+			mut hi := rng.next_int(60)
+			if lo > hi {
+				tmp := lo
+				lo = hi
+				hi = tmp
+			}
+			btree_model_sort(mut model)
+			mut expected_count := 0
+			for e in model {
+				if e.key >= lo && e.key < hi {
+					expected_count++
+				}
+			}
+			n := bt.range_into(lo, hi, mut out)!
+			assert n == expected_count
+			mut k := 0
+			for e in model {
+				if e.key >= lo && e.key < hi {
+					assert out[k].key == e.key
+					assert out[k].value == e.val
+					k++
+				}
+			}
+			mut it := bt.range_iter(lo, hi)!
+			mut iter_idx := 0
+			for {
+				entry, ok := it.next()!
+				if !ok {
+					break
+				}
+				assert entry.key == out[iter_idx].key
+				assert entry.value == out[iter_idx].value
+				iter_idx++
+			}
+			assert iter_idx == n
+			it.destroy()
+		}
+		assert bt.len() == model.len
+	}
+	bt.destroy()
+}
+
 fn test_btree_model_refinement_law() ! {
 	seed := u64(0x5eed_b733_0001)
 	mut rng := LcgRng{
@@ -53,92 +144,7 @@ fn test_btree_model_refinement_law() ! {
 		unsafe { orders.free() }
 	}
 	for ord in orders {
-		mut bt := new_btree[int, int](BTreeConfig{
-			order:       ord
-			max_entries: 128
-		}, collections.compare_int)!
-		mut model := []BTreeModelEntry{cap: 128}
-		mut out := []TreeEntry[int, int]{len: 128}
-
-		for step in 0 .. 400 {
-			op := rng.next_int(4)
-			key := rng.next_int(60)
-			val := step * 7 + rng.next_int(13)
-			if op == 0 {
-				idx := btree_model_find(model, key)
-				if idx < 0 {
-					bt.insert(key, val)!
-					model << BTreeModelEntry{
-						key: key
-						val: val
-					}
-				}
-			} else if op == 1 {
-				bt.set(key, val)!
-				idx := btree_model_find(model, key)
-				if idx < 0 {
-					model << BTreeModelEntry{
-						key: key
-						val: val
-					}
-				} else {
-					model[idx].val = val
-				}
-			} else if op == 2 {
-				got := bt.remove(key)
-				idx := btree_model_find(model, key)
-				if idx < 0 {
-					assert got == none
-				} else {
-					assert (got or { -1 }) == model[idx].val
-					model.delete(idx)
-				}
-			} else {
-				mut lo := rng.next_int(60)
-				mut hi := rng.next_int(60)
-				if lo > hi {
-					tmp := lo
-					lo = hi
-					hi = tmp
-				}
-				btree_model_sort(mut model)
-				mut expected_count := 0
-				for e in model {
-					if e.key >= lo && e.key < hi {
-						expected_count++
-					}
-				}
-				n := bt.range_into(lo, hi, mut out)!
-				assert n == expected_count
-				mut k := 0
-				for e in model {
-					if e.key >= lo && e.key < hi {
-						assert out[k].key == e.key
-						assert out[k].value == e.val
-						k++
-					}
-				}
-				mut it := bt.range_iter(lo, hi)!
-				mut iter_idx := 0
-				for {
-					entry, ok := it.next()!
-					if !ok {
-						break
-					}
-					assert entry.key == out[iter_idx].key
-					assert entry.value == out[iter_idx].value
-					iter_idx++
-				}
-				assert iter_idx == n
-				it.destroy()
-			}
-			assert bt.len() == model.len
-		}
-		unsafe {
-			model.free()
-			out.free()
-		}
-		bt.destroy()
+		check_btree_order_law(ord, mut rng)!
 	}
 }
 
@@ -279,6 +285,12 @@ fn run_interval_law(mut it IntervalTree[int]) ! {
 	}
 	mut model := []IntervalEntry[int]{cap: 128}
 	mut out := []IntervalEntry[int]{len: 128}
+	defer {
+		unsafe {
+			model.free()
+			out.free()
+		}
+	}
 
 	for step in 0 .. 300 {
 		op := rng.next_int(3)
@@ -322,10 +334,6 @@ fn run_interval_law(mut it IntervalTree[int]) ! {
 			}
 		}
 		assert it.len() == model.len
-	}
-	unsafe {
-		model.free()
-		out.free()
 	}
 }
 

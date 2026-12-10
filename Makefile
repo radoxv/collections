@@ -13,12 +13,12 @@ EPOCH := $(shell git log -1 --format=%ct 2>/dev/null || date +%s)
 OUT ?= .build/dist
 BIN ?=
 MODULE_DIRS := slots queue bitset hash tree cache text probability persistent spatial search
-FMT_TARGETS := $(wildcard *.v) $(MODULE_DIRS) examples
+FMT_TARGETS := $(wildcard *.v) $(MODULE_DIRS) examples tools/bench
 VMODULES_PATH := $(shell dirname '$(CURDIR)'):$(HOME)/.vmodules
 VMOD_ROOT := $(CURDIR)/.build/vmodules
 VMODULES_PATH := $(VMOD_ROOT):$(VMODULES_PATH)
 
-.PHONY: vmod-shim test fmt vet lsan tsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check package clean
+.PHONY: vmod-shim test fmt vet bench lsan tsan lint check-imports check-docs ext-probe drift-check drift-gate bridge-provenance check package clean
 
 vmod-shim:
 	@mkdir -p '$(VMOD_ROOT)'
@@ -31,8 +31,16 @@ fmt:
 	'$(V)' fmt -verify $(FMT_TARGETS)
 
 vet: vmod-shim
-	@out=$$(VMODULES='$(VMODULES_PATH)' '$(V)' vet $(FMT_TARGETS) 2>&1); \
-	if [ -n "$$out" ]; then echo "$$out" >&2; exit 1; fi
+	@mapfile -t v_files < <(find . -maxdepth 3 -name '*.v' ! -path './.build/*' ! -path './.vendor/*' ! -path './.toolchain/*' ! -path './tools/drift/*' | sed 's|^\./||' | sort); \
+	for f in "$${v_files[@]}"; do \
+		out=$$(VMODULES='$(VMODULES_PATH)' '$(V)' vet "$$f" 2>&1); \
+		if [ -n "$$out" ]; then echo "$$out" >&2; exit 1; fi; \
+	done
+
+bench: vmod-shim
+	@mkdir -p .build/bench
+	VMODULES='$(VMODULES_PATH)' '$(V)' -W -prod -cflags -ffp-contract=off -gc none -o .build/bench/collections_bench tools/bench/collections_bench.v
+	.build/bench/collections_bench
 
 # Compile and run every module test binary AND public example directly under
 # -gc none + ASan/LSan/UBSan to verify 0 leaks without instrumenting vtest.
@@ -88,8 +96,8 @@ ext-probe: vmod-shim
 lint:
 	@test -n '$(VLINT)' || { echo 'vlint not found in PATH' >&2; exit 2; }
 	'$(VLINT)' check-config --config vlint.toml .
-	@out=$$('$(VLINT)' --config vlint.toml . 2>&1); \
-	rc=$$?; \
+	@rc=0; \
+	out=$$('$(VLINT)' --config vlint.toml . 2>&1) || rc=$$?; \
 	if [ -n "$$out" ]; then echo "$$out"; fi; \
 	if [ "$$rc" -ne 0 ] || echo "$$out" | grep -qE 'warning:|warn\[|VL[0-9]{3}'; then exit 1; fi
 

@@ -22,19 +22,45 @@ fn test_utf8_helpers_strict_rfc3629() ! {
 	// Valid 1/2/3/4-byte sequences: 'a', 'é' (C3 A9), '€' (E2 82 AC), '😀' (F0 9F 98 80)
 	assert check_utf8([]u8{})
 	assert count_runes('')! == 0
-	assert check_utf8([u8(`a`), 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80])
+	b_valid := [u8(`a`), 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]
+	defer {
+		unsafe { b_valid.free() }
+	}
+	assert is_valid_utf8(b_valid)
 	assert count_runes('aé€😀')! == 4
 
 	// Boundary valid code points: U+007F, U+0080, U+07FF, U+0800, U+D7FF, U+E000, U+FFFF, U+10000, U+10FFFF
-	assert check_utf8([u8(0x7f)])
-	assert check_utf8([u8(0xc2), 0x80])
-	assert check_utf8([u8(0xdf), 0xbf])
-	assert check_utf8([u8(0xe0), 0xa0, 0x80])
-	assert check_utf8([u8(0xed), 0x9f, 0xbf])
-	assert check_utf8([u8(0xee), 0x80, 0x80])
-	assert check_utf8([u8(0xef), 0xbf, 0xbf])
-	assert check_utf8([u8(0xf0), 0x90, 0x80, 0x80])
-	assert check_utf8([u8(0xf4), 0x8f, 0xbf, 0xbf])
+	b1 := [u8(0x7f)]
+	b2 := [u8(0xc2), 0x80]
+	b3 := [u8(0xdf), 0xbf]
+	b4 := [u8(0xe0), 0xa0, 0x80]
+	b5 := [u8(0xed), 0x9f, 0xbf]
+	b6 := [u8(0xee), 0x80, 0x80]
+	b7 := [u8(0xef), 0xbf, 0xbf]
+	b8 := [u8(0xf0), 0x90, 0x80, 0x80]
+	b9 := [u8(0xf4), 0x8f, 0xbf, 0xbf]
+	defer {
+		unsafe {
+			b9.free()
+			b8.free()
+			b7.free()
+			b6.free()
+			b5.free()
+			b4.free()
+			b3.free()
+			b2.free()
+			b1.free()
+		}
+	}
+	assert is_valid_utf8(b1)
+	assert is_valid_utf8(b2)
+	assert is_valid_utf8(b3)
+	assert is_valid_utf8(b4)
+	assert is_valid_utf8(b5)
+	assert is_valid_utf8(b6)
+	assert is_valid_utf8(b7)
+	assert is_valid_utf8(b8)
+	assert is_valid_utf8(b9)
 
 	// Overlong encodings
 	assert !check_utf8([u8(0xc0), 0x80])
