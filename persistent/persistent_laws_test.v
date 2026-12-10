@@ -148,6 +148,47 @@ fn test_law_persistent_map_multi_version_history_and_shuffled_teardown() ! {
 	}
 }
 
+fn step_vector_history_law(mut snaps []PersistentVector[int], mut models [][]int, step int, mut rng LcgRng) ! {
+	parent := unsafe { &snaps[step] }
+	mut next_model := []int{cap: models[step].len + 1}
+	mut committed := false
+	defer {
+		if !committed {
+			unsafe { next_model.free() }
+		}
+	}
+	for x in models[step] {
+		next_model << x
+	}
+	op := rng.next_int(5)
+	if op == 0 && next_model.len > 0 {
+		next_snap := parent.pop()!
+		next_model.delete(next_model.len - 1)
+		snaps << next_snap
+		models << next_model
+	} else if op == 1 && next_model.len > 0 {
+		idx := rng.next_int(next_model.len)
+		val := rng.next_int(10000)
+		next_snap := parent.with_at(idx, val)!
+		next_model[idx] = val
+		snaps << next_snap
+		models << next_model
+	} else {
+		val := rng.next_int(10000)
+		next_snap := parent.append(val)!
+		next_model << val
+		snaps << next_snap
+		models << next_model
+	}
+	committed = true
+	for v_idx in 0 .. snaps.len {
+		assert snaps[v_idx].len() == models[v_idx].len
+		for k in 0 .. models[v_idx].len {
+			assert snaps[v_idx].at(k)! == models[v_idx][k]
+		}
+	}
+}
+
 fn test_law_persistent_vector_multi_version_history_and_reverse_teardown() ! {
 	mut rng := LcgRng{
 		state: u64(0x9876543210abcdef)
@@ -176,37 +217,7 @@ fn test_law_persistent_vector_multi_version_history_and_reverse_teardown() ! {
 	models << []int{cap: 64}
 
 	for step in 0 .. 25 {
-		parent := unsafe { &snaps[step] }
-		mut next_model := []int{cap: models[step].len + 1}
-		for x in models[step] {
-			next_model << x
-		}
-		op := rng.next_int(5)
-		if op == 0 && next_model.len > 0 {
-			next_snap := parent.pop()!
-			next_model.delete(next_model.len - 1)
-			snaps << next_snap
-			models << next_model
-		} else if op == 1 && next_model.len > 0 {
-			idx := rng.next_int(next_model.len)
-			val := rng.next_int(10000)
-			next_snap := parent.with_at(idx, val)!
-			next_model[idx] = val
-			snaps << next_snap
-			models << next_model
-		} else {
-			val := rng.next_int(10000)
-			next_snap := parent.append(val)!
-			next_model << val
-			snaps << next_snap
-			models << next_model
-		}
-		for v_idx in 0 .. snaps.len {
-			assert snaps[v_idx].len() == models[v_idx].len
-			for k in 0 .. models[v_idx].len {
-				assert snaps[v_idx].at(k)! == models[v_idx][k]
-			}
-		}
+		step_vector_history_law(mut snaps, mut models, step, mut rng)!
 	}
 
 	// Reverse-order teardown: destroy oldest first, verify youngest still matches.

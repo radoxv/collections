@@ -88,81 +88,86 @@ fn bytes_equal(a []u8, s string) bool {
 	return true
 }
 
+fn check_rope_chunk_size(cs int, tokens [7]string) ! {
+	mut rng := SplitMix64{
+		state: u64(0x20260701) ^ u64(cs)
+	}
+	max_b := 256
+	mut r := new_rope(RopeConfig{
+		chunk_size: cs
+		max_bytes:  max_b
+	}, '')!
+	mut model := []u8{cap: max_b}
+	defer {
+		unsafe { model.free() }
+	}
+
+	for step in 0 .. 180 {
+		mut bounds := model_boundaries(model)
+		op := rng.next_int(10)
+		if op < 5 {
+			tok := tokens[rng.next_int(tokens.len)]
+			pos := bounds[rng.next_int(bounds.len)]
+			if model.len + tok.len <= max_b {
+				r.insert(pos, tok)!
+				model_insert(mut model, pos, tok)
+			} else {
+				if _ := r.insert(pos, tok) {
+					unsafe { bounds.free() }
+					r.destroy()
+					assert false
+				} else {
+					errors.destroy_error(err)
+				}
+			}
+		} else if op < 8 {
+			if bounds.len >= 2 {
+				i0 := rng.next_int(bounds.len)
+				i1 := rng.next_int(bounds.len)
+				lo := if i0 < i1 { bounds[i0] } else { bounds[i1] }
+				hi := if i0 < i1 { bounds[i1] } else { bounds[i0] }
+				r.delete_range(lo, hi)!
+				model_delete(mut model, lo, hi)
+			}
+		} else {
+			// Snapshot isolation check
+			mut snap := r.snapshot()!
+			snap_str := snap.to_string()!
+			assert bytes_equal(model, snap_str)
+			unsafe { snap_str.free() }
+			snap.destroy()
+		}
+
+		// Verify invariants after every step
+		assert r.byte_len() == model.len
+		assert r.rune_len() == model_count_runes(model.data, model.len)
+		assert r.line_count() == model_count_lines(model.data, model.len)
+		if step % 15 == 0 {
+			got := r.to_string()!
+			assert bytes_equal(model, got)
+			unsafe { got.free() }
+		}
+		unsafe { bounds.free() }
+	}
+
+	// Final slice_into check
+	mut slice_buf := []u8{len: model.len + 1}
+	defer {
+		unsafe { slice_buf.free() }
+	}
+	copied := r.slice_into(0, model.len, mut slice_buf)!
+	assert copied == model.len
+	for i in 0 .. model.len {
+		assert slice_buf[i] == model[i]
+	}
+	r.destroy()
+}
+
 fn test_law_rope_refines_utf8_model() ! {
 	tokens := ['a', 'é', '€', '😀', '\n', 'xy', 'a€😀\n']!
 	chunk_sizes := [8, 12, 16]!
 	for cs in chunk_sizes {
-		mut rng := SplitMix64{
-			state: u64(0x20260701) ^ u64(cs)
-		}
-		max_b := 256
-		mut r := new_rope(RopeConfig{
-			chunk_size: cs
-			max_bytes:  max_b
-		}, '')!
-		mut model := []u8{cap: max_b}
-
-		for step in 0 .. 180 {
-			mut bounds := model_boundaries(model)
-			op := rng.next_int(10)
-			if op < 5 {
-				tok := tokens[rng.next_int(tokens.len)]
-				pos := bounds[rng.next_int(bounds.len)]
-				if model.len + tok.len <= max_b {
-					r.insert(pos, tok)!
-					model_insert(mut model, pos, tok)
-				} else {
-					if _ := r.insert(pos, tok) {
-						unsafe { bounds.free() }
-						unsafe { model.free() }
-						r.destroy()
-						assert false
-					} else {
-						errors.destroy_error(err)
-					}
-				}
-			} else if op < 8 {
-				if bounds.len >= 2 {
-					i0 := rng.next_int(bounds.len)
-					i1 := rng.next_int(bounds.len)
-					lo := if i0 < i1 { bounds[i0] } else { bounds[i1] }
-					hi := if i0 < i1 { bounds[i1] } else { bounds[i0] }
-					r.delete_range(lo, hi)!
-					model_delete(mut model, lo, hi)
-				}
-			} else {
-				// Snapshot isolation check
-				mut snap := r.snapshot()!
-				snap_str := snap.to_string()!
-				assert bytes_equal(model, snap_str)
-				unsafe { snap_str.free() }
-				snap.destroy()
-			}
-
-			// Verify invariants after every step
-			assert r.byte_len() == model.len
-			assert r.rune_len() == model_count_runes(model.data, model.len)
-			assert r.line_count() == model_count_lines(model.data, model.len)
-			if step % 15 == 0 {
-				got := r.to_string()!
-				assert bytes_equal(model, got)
-				unsafe { got.free() }
-			}
-			unsafe { bounds.free() }
-		}
-
-		// Final slice_into check
-		mut slice_buf := []u8{len: model.len + 1}
-		copied := r.slice_into(0, model.len, mut slice_buf)!
-		assert copied == model.len
-		for i in 0 .. model.len {
-			assert slice_buf[i] == model[i]
-		}
-		unsafe {
-			slice_buf.free()
-			model.free()
-		}
-		r.destroy()
+		check_rope_chunk_size(cs, tokens)!
 	}
 }
 
@@ -177,6 +182,9 @@ fn test_law_gap_buffer_refines_utf8_model() ! {
 		max_bytes:   max_b
 	})!
 	mut model := []u8{cap: max_b}
+	defer {
+		unsafe { model.free() }
+	}
 	mut cursor_model := 0
 
 	for step in 0 .. 180 {
@@ -195,7 +203,6 @@ fn test_law_gap_buffer_refines_utf8_model() ! {
 			} else {
 				if _ := g.insert(tok) {
 					unsafe { bounds.free() }
-					unsafe { model.free() }
 					g.destroy()
 					assert false
 				} else {
@@ -246,14 +253,13 @@ fn test_law_gap_buffer_refines_utf8_model() ! {
 	}
 
 	mut copy_buf := []u8{len: model.len}
+	defer {
+		unsafe { copy_buf.free() }
+	}
 	n_copied := g.copy_into(mut copy_buf)!
 	assert n_copied == model.len
 	for i in 0 .. model.len {
 		assert copy_buf[i] == model[i]
-	}
-	unsafe {
-		copy_buf.free()
-		model.free()
 	}
 	g.destroy()
 }
@@ -335,6 +341,9 @@ fn test_law_text_index_matches_linear_scan() ! {
 fn check_interner_bijection(mut it Interner) ! {
 	corpus := ['alpha', 'beta', '€', '😀', 'é', '', 'alpha', 'gamma', '€', 'delta', '😀']!
 	mut ids := []SymbolId{cap: corpus.len}
+	defer {
+		unsafe { ids.free() }
+	}
 	for s in corpus {
 		id := it.intern(s)!
 		resolved := it.resolve(id)!
@@ -350,7 +359,6 @@ fn check_interner_bijection(mut it Interner) ! {
 			}
 		}
 	}
-	unsafe { ids.free() }
 }
 
 fn test_law_interner_bijection() ! {

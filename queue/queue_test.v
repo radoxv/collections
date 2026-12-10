@@ -13,11 +13,11 @@ fn assert_ring_try_push(mut r Ring[int], val int, expected bool) ! {
 
 fn assert_ring_try_push_uninit(mut r Ring[int], val int) {
 	mut try_uninit := false
-	_ = r.try_push(val) or {
+	if _ := r.try_push(val) {
+	} else {
 		assert errors.code_of(err) == err_uninitialized
 		unsafe { err.free() }
 		try_uninit = true
-		false
 	}
 	assert try_uninit
 }
@@ -197,11 +197,11 @@ fn assert_queue_try_push(mut q Queue[int], val int, expected bool) ! {
 
 fn assert_queue_try_push_err(mut q Queue[int], val int, expected_code int) {
 	mut matched := false
-	_ = q.try_push(val) or {
+	if _ := q.try_push(val) {
+	} else {
 		assert errors.code_of(err) == expected_code
 		unsafe { err.free() }
 		matched = true
-		false
 	}
 	assert matched
 }
@@ -245,11 +245,11 @@ fn test_queue_try_close_drain_and_errors() ! {
 	assert ok4 && v4 == 40
 
 	mut pop_closed := false
-	_, _ = q.try_pop() or {
+	if _, _ := q.try_pop() {
+	} else {
 		assert errors.code_of(err) == err_closed
 		unsafe { err.free() }
 		pop_closed = true
-		0, false
 	}
 	assert pop_closed
 	q.destroy()

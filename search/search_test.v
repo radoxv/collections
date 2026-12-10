@@ -99,33 +99,39 @@ fn test_sorted_view_basic_and_errors() ! {
 	assert sv.at(5)! == 50
 }
 
+fn check_eytzinger_size(sz int) ! {
+	mut arr := []int{cap: sz}
+	defer {
+		unsafe { arr.free() }
+	}
+	for i in 0 .. sz {
+		arr << (i * 2 + 1)
+	}
+	mut ey := new_eytzinger[int](arr, collections.compare_int)!
+	assert ey.len() == sz
+	assert ey.is_empty() == (sz == 0)
+	for i in 0 .. sz {
+		val := arr[i]
+		assert ey.at_original(i)! == val
+		assert ey.lower_bound(val) == i
+		assert ey.find(val) or { -1 } == i
+		assert ey.contains(val)
+		assert ey.lower_bound(val - 1) == i
+		assert ey.find(val - 1) == none
+		assert !ey.contains(val - 1)
+	}
+	assert ey.lower_bound(sz * 2 + 10) == sz
+	ey.destroy()
+	ey.destroy()
+}
+
 fn test_eytzinger_sizes_and_duplicates() ! {
 	sizes := [0, 1, 2, 3, 7, 8, 15, 16, 17]
 	defer {
 		unsafe { sizes.free() }
 	}
 	for sz in sizes {
-		mut arr := []int{cap: sz}
-		for i in 0 .. sz {
-			arr << (i * 2 + 1)
-		}
-		mut ey := new_eytzinger[int](arr, collections.compare_int)!
-		assert ey.len() == sz
-		assert ey.is_empty() == (sz == 0)
-		for i in 0 .. sz {
-			val := arr[i]
-			assert ey.at_original(i)! == val
-			assert ey.lower_bound(val) == i
-			assert ey.find(val) or { -1 } == i
-			assert ey.contains(val)
-			assert ey.lower_bound(val - 1) == i
-			assert ey.find(val - 1) == none
-			assert !ey.contains(val - 1)
-		}
-		assert ey.lower_bound(sz * 2 + 10) == sz
-		ey.destroy()
-		ey.destroy()
-		unsafe { arr.free() }
+		check_eytzinger_size(sz)!
 	}
 
 	// Duplicate run
@@ -284,10 +290,17 @@ fn test_prefix_index_collations_ownership_and_errors() ! {
 	s1 := 'alpha'.clone()
 	s2 := 'alpine'.clone()
 	mut owned_in := [s1, s2]
+	mut owned_freed := false
+	defer {
+		if !owned_freed {
+			unsafe { owned_in.free() }
+		}
+	}
 	mut pi_owned := new_prefix_index(owned_in, .byte_lex)!
 	unsafe {
 		owned_in.free()
 	}
+	owned_freed = true
 	assert pi_owned.at(0)! == 'alpha'
 	assert pi_owned.at(1)! == 'alpine'
 	r_al := pi_owned.prefix('alp')!

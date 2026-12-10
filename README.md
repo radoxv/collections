@@ -109,7 +109,7 @@ search layouts.
 
 - [Architecture and import DAG](docs/architecture.md) · [API design](docs/api-design.md)
 - [Ownership, lifetime, and view invalidation](docs/ownership-lifetime.md) · [Mathematical laws](docs/laws.md)
-- [DRIFT contracts](docs/contract.md) · [Testing](docs/testing.md) · [Governance](docs/governance.md) · [Evidence](docs/evidence.md)
+- [DRIFT contracts](docs/contract.md) · [Testing](docs/testing.md) · [Benchmarks](docs/benchmarks.md) · [Governance](docs/governance.md) · [Evidence](docs/evidence.md)
 - [Release checklist](docs/release.md)
 
 ## Verification & Development
@@ -121,6 +121,7 @@ in `~/.vmodules/` or check them out as siblings named `base` and `memory`.
 ```sh
 make check   # imports, docs and Quick Start, external probe, fmt, vet, tests,
              # ASan/LSan/UBSan, TSan, lint, DRIFT with mutants, bridge provenance
+make bench   # seeded differential benchmarks (hash, search layouts, queues)
 make package # source archive and SHA256SUMS in .build/dist
 ```
 

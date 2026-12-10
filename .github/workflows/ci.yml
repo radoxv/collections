@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: radoxv/.github/.github/workflows/v-library-ci.yml@main
+    uses: radoxv/.github/.github/workflows/v-library-ci.yml@da0708452a3cd369b9f6bbbd46c31ea8c061b220 # main
     with:
       v_deps: 'radoxv/base@v0.2.0:base,radoxv/memory@v0.1.0:memory'
       vlint_version: '0.2.1'

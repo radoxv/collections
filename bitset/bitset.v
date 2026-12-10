@@ -32,6 +32,24 @@ fn translate_mem_error(err IError) IError {
 	return errors.new_literal(err_invalid_config, .invalid_input, 'bitset allocation failed')
 }
 
+fn alloc_zeroed[T](count int, msg string) !&T {
+	if count <= 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, msg)
+	}
+	bytes_u64 := memory.checked_mul_u64(u64(count), u64(sizeof(T))) or {
+		return translate_mem_error(err)
+	}
+	if bytes_u64 > u64(max_int) {
+		return errors.new_literal(err_overflow, .invalid_input, 'bitset size arithmetic overflow')
+	}
+	bytes := int(bytes_u64)
+	raw := unsafe { &T(vcalloc(bytes)) }
+	if raw == unsafe { nil } {
+		return errors.new_literal(err_invalid_config, .invalid_input, msg)
+	}
+	return raw
+}
+
 fn tail_mask(universe int) u64 {
 	rem := universe & 63
 	if rem == 0 {
@@ -438,10 +456,7 @@ fn container_destroy(mut c RoaringContainer) {
 
 fn new_array_container_single(key u16, lo u16) !RoaringContainer {
 	init_cap := 4
-	arr := unsafe { &u16(vcalloc(init_cap * int(sizeof(u16)))) }
-	if arr == unsafe { nil } {
-		return errors.new_literal(err_invalid_config, .invalid_input, 'array container allocation failed')
-	}
+	arr := alloc_zeroed[u16](init_cap, 'array container allocation failed')!
 	unsafe {
 		arr[0] = lo
 	}
@@ -455,10 +470,7 @@ fn new_array_container_single(key u16, lo u16) !RoaringContainer {
 }
 
 fn new_array_container_from_buf(key u16, src &u16, count int) !RoaringContainer {
-	arr := unsafe { &u16(vcalloc(count * int(sizeof(u16)))) }
-	if arr == unsafe { nil } {
-		return errors.new_literal(err_invalid_config, .invalid_input, 'array container allocation failed')
-	}
+	arr := alloc_zeroed[u16](count, 'array container allocation failed')!
 	for i in 0 .. count {
 		unsafe {
 			arr[i] = src[i]
@@ -474,10 +486,7 @@ fn new_array_container_from_buf(key u16, src &u16, count int) !RoaringContainer 
 }
 
 fn new_bitmap_container_zero(key u16) !RoaringContainer {
-	bits_ptr := unsafe { &u64(vcalloc(bitmap_words_per_container * int(sizeof(u64)))) }
-	if bits_ptr == unsafe { nil } {
-		return errors.new_literal(err_invalid_config, .invalid_input, 'bitmap container allocation failed')
-	}
+	bits_ptr := alloc_zeroed[u64](bitmap_words_per_container, 'bitmap container allocation failed')!
 	return RoaringContainer{
 		key:       key
 		kind:      .bitmap_kind
@@ -536,10 +545,7 @@ fn container_add(mut c RoaringContainer, lo u16) !bool {
 		}
 		if c.card == roaring_array_max_card {
 			// Promote array container (4096) -> dense bitmap container (4097).
-			bits_ptr := unsafe { &u64(vcalloc(bitmap_words_per_container * int(sizeof(u64)))) }
-			if bits_ptr == unsafe { nil } {
-				return errors.new_literal(err_invalid_config, .invalid_input, 'bitmap container promotion failed')
-			}
+			bits_ptr := alloc_zeroed[u64](bitmap_words_per_container, 'bitmap container promotion failed')!
 			for i in 0 .. c.card {
 				val := unsafe { c.arr_data[i] }
 				unsafe {
@@ -562,10 +568,7 @@ fn container_add(mut c RoaringContainer, lo u16) !bool {
 			if new_cap > roaring_array_max_card {
 				new_cap = roaring_array_max_card
 			}
-			new_arr := unsafe { &u16(vcalloc(new_cap * int(sizeof(u16)))) }
-			if new_arr == unsafe { nil } {
-				return errors.new_literal(err_invalid_config, .invalid_input, 'array container resize failed')
-			}
+			new_arr := alloc_zeroed[u16](new_cap, 'array container resize failed')!
 			for i in 0 .. pos {
 				unsafe {
 					new_arr[i] = c.arr_data[i]
@@ -611,10 +614,7 @@ fn container_add(mut c RoaringContainer, lo u16) !bool {
 }
 
 fn extract_bitmap_to_array(bits_ptr &u64, expected_card int) !&u16 {
-	arr := unsafe { &u16(vcalloc(expected_card * int(sizeof(u16)))) }
-	if arr == unsafe { nil } {
-		return errors.new_literal(err_invalid_config, .invalid_input, 'array container demotion failed')
-	}
+	arr := alloc_zeroed[u16](expected_card, 'array container demotion failed')!
 	mut idx := 0
 	for w in 0 .. bitmap_words_per_container {
 		mut word := unsafe { bits_ptr[w] }
@@ -707,10 +707,7 @@ fn (mut bm Bitmap) ensure_container_cap(needed int) ! {
 	if new_cap > bm.max_containers {
 		new_cap = bm.max_containers
 	}
-	new_ptr := unsafe { &RoaringContainer(vcalloc(new_cap * int(sizeof(RoaringContainer)))) }
-	if new_ptr == unsafe { nil } {
-		return errors.new_literal(err_invalid_config, .invalid_input, 'bitmap container array allocation failed')
-	}
+	new_ptr := alloc_zeroed[RoaringContainer](new_cap, 'bitmap container array allocation failed')!
 	if bm.containers != unsafe { nil } {
 		for i in 0 .. bm.len {
 			unsafe {
@@ -873,10 +870,7 @@ pub fn (bm &Bitmap) is_canonical() bool {
 fn intersect_containers(a &RoaringContainer, b &RoaringContainer) !(bool, RoaringContainer) {
 	if a.kind == .array_kind && b.kind == .array_kind {
 		max_len := if a.card < b.card { a.card } else { b.card }
-		tmp := unsafe { &u16(vcalloc(max_len * int(sizeof(u16)))) }
-		if tmp == unsafe { nil } {
-			return errors.new_literal(err_invalid_config, .invalid_input, 'array intersection allocation failed')
-		}
+		tmp := alloc_zeroed[u16](max_len, 'array intersection allocation failed')!
 		mut ia := 0
 		mut ib := 0
 		mut n := 0
@@ -908,10 +902,7 @@ fn intersect_containers(a &RoaringContainer, b &RoaringContainer) !(bool, Roarin
 		return true, c
 	}
 	if a.kind == .array_kind && b.kind == .bitmap_kind {
-		tmp := unsafe { &u16(vcalloc(a.card * int(sizeof(u16)))) }
-		if tmp == unsafe { nil } {
-			return errors.new_literal(err_invalid_config, .invalid_input, 'array-bitmap intersection allocation failed')
-		}
+		tmp := alloc_zeroed[u16](a.card, 'array-bitmap intersection allocation failed')!
 		mut n := 0
 		for i in 0 .. a.card {
 			v := unsafe { a.arr_data[i] }
@@ -971,10 +962,7 @@ fn intersect_containers(a &RoaringContainer, b &RoaringContainer) !(bool, Roarin
 fn union_containers(a &RoaringContainer, b &RoaringContainer) !RoaringContainer {
 	if a.kind == .array_kind && b.kind == .array_kind {
 		max_len := a.card + b.card
-		tmp := unsafe { &u16(vcalloc(max_len * int(sizeof(u16)))) }
-		if tmp == unsafe { nil } {
-			return errors.new_literal(err_invalid_config, .invalid_input, 'array union allocation failed')
-		}
+		tmp := alloc_zeroed[u16](max_len, 'array union allocation failed')!
 		mut ia := 0
 		mut ib := 0
 		mut n := 0
@@ -1072,10 +1060,7 @@ fn union_containers(a &RoaringContainer, b &RoaringContainer) !RoaringContainer 
 
 fn diff_containers(a &RoaringContainer, b &RoaringContainer) !(bool, RoaringContainer) {
 	if a.kind == .array_kind && b.kind == .array_kind {
-		tmp := unsafe { &u16(vcalloc(a.card * int(sizeof(u16)))) }
-		if tmp == unsafe { nil } {
-			return errors.new_literal(err_invalid_config, .invalid_input, 'array diff allocation failed')
-		}
+		tmp := alloc_zeroed[u16](a.card, 'array diff allocation failed')!
 		mut ia := 0
 		mut ib := 0
 		mut n := 0
@@ -1114,10 +1099,7 @@ fn diff_containers(a &RoaringContainer, b &RoaringContainer) !(bool, RoaringCont
 		return true, c
 	}
 	if a.kind == .array_kind && b.kind == .bitmap_kind {
-		tmp := unsafe { &u16(vcalloc(a.card * int(sizeof(u16)))) }
-		if tmp == unsafe { nil } {
-			return errors.new_literal(err_invalid_config, .invalid_input, 'array-bitmap diff allocation failed')
-		}
+		tmp := alloc_zeroed[u16](a.card, 'array-bitmap diff allocation failed')!
 		mut n := 0
 		for i in 0 .. a.card {
 			v := unsafe { a.arr_data[i] }

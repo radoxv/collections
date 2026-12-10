@@ -34,6 +34,25 @@ fn alloc_buffer[T](count int) !memory.Buffer[T] {
 	}
 }
 
+fn alloc_zeroed[T](count int, msg string) !&T {
+	if count <= 0 {
+		return errors.new_literal(err_overflow, .invalid_input, msg)
+	}
+	bytes_u64 := memory.checked_mul_u64(u64(count), u64(sizeof(T))) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_overflow, .invalid_input, 'allocation size overflow')
+	}
+	if bytes_u64 > u64(max_int) {
+		return errors.new_literal(err_overflow, .invalid_input, 'allocation size overflow')
+	}
+	bytes := int(bytes_u64)
+	raw := unsafe { &T(vcalloc(bytes)) }
+	if raw == unsafe { nil } {
+		return errors.new_literal(err_overflow, .invalid_input, msg)
+	}
+	return raw
+}
+
 // ============================================================================
 // 1. BTree[K, V] & Owning BTreeRangeIter[K, V]
 // ============================================================================
@@ -708,10 +727,7 @@ pub fn (t &BTree[K, V]) range_into(lo K, hi K, mut out []TreeEntry[K, V]) !int {
 fn (mut it BTreeRangeIter[K, V]) push_frame(node &BTreeNode[K, V], idx int) ! {
 	if it.stack_len >= it.stack_cap {
 		new_cap := if it.stack_cap == 0 { 64 } else { it.stack_cap * 2 }
-		new_stack := unsafe { &BTreeIterFrame[K, V](vcalloc(new_cap * int(sizeof(BTreeIterFrame[K, V])))) }
-		if new_stack == unsafe { nil } {
-			return errors.new_literal(err_overflow, .invalid_input, 'btree iterator stack allocation failed')
-		}
+		new_stack := alloc_zeroed[BTreeIterFrame[K, V]](new_cap, 'btree iterator stack allocation failed')!
 		for i in 0 .. it.stack_len {
 			unsafe {
 				new_stack[i] = it.stack[i]
@@ -742,10 +758,7 @@ pub fn (t &BTree[K, V]) range_iter(lo K, hi K) !BTreeRangeIter[K, V] {
 		return errors.new_literal(err_invalid_range, .invalid_input, 'invalid btree range: lo > hi')
 	}
 	init_cap := 64
-	stack := unsafe { &BTreeIterFrame[K, V](vcalloc(init_cap * int(sizeof(BTreeIterFrame[K, V])))) }
-	if stack == unsafe { nil } {
-		return errors.new_literal(err_overflow, .invalid_input, 'btree iterator allocation failed')
-	}
+	stack := alloc_zeroed[BTreeIterFrame[K, V]](init_cap, 'btree iterator allocation failed')!
 	mut it := BTreeRangeIter[K, V]{
 		ver_ptr:      t.ver
 		expected_ver: unsafe { *t.ver }
@@ -1018,10 +1031,7 @@ fn find_radix_child[V](node &RadixNode[V], first_byte u8) (int, bool) {
 fn add_radix_child[V](mut parent RadixNode[V], child &RadixNode[V], insert_idx int) ! {
 	if parent.child_count >= parent.child_cap {
 		new_cap := if parent.child_cap == 0 { 4 } else { parent.child_cap * 2 }
-		new_arr := unsafe { &RadixChildSlot[V](vcalloc(new_cap * int(sizeof(RadixChildSlot[V])))) }
-		if new_arr == unsafe { nil } {
-			return errors.new_literal(err_overflow, .invalid_input, 'radix children allocation failed')
-		}
+		new_arr := alloc_zeroed[RadixChildSlot[V]](new_cap, 'radix children allocation failed')!
 		for i in 0 .. parent.child_count {
 			unsafe {
 				new_arr[i].ptr = parent.children[i].ptr
@@ -1179,12 +1189,11 @@ fn (mut r RadixTree[V]) upsert(key string, value V, allow_overwrite bool) ! {
 			leaf.value = value
 			leaf.subtree_vals = 1
 			// Pre-allocate space for 2 children in split_node before mutating child.
-			new_arr := unsafe { &RadixChildSlot[V](vcalloc(4 * int(sizeof(RadixChildSlot[V])))) }
-			if new_arr == unsafe { nil } {
+			new_arr := alloc_zeroed[RadixChildSlot[V]](4, 'radix split children allocation failed') or {
 				unsafe { free(new_child_edge) }
 				destroy_radix_subtree(leaf)
 				destroy_radix_subtree(split_node)
-				return errors.new_literal(err_overflow, .invalid_input, 'radix split children allocation failed')
+				return err
 			}
 			split_node.children = new_arr
 			split_node.child_cap = 4

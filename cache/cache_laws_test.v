@@ -216,11 +216,11 @@ fn test_law_cache_bounds_monotonic_ttl_and_stats_conservation() ! {
 	// Regression check
 	cur := clk.now
 	mut reg := false
-	_ = c.expire(cur - 1) or {
+	if _ := c.expire(cur - 1) {
+	} else {
 		assert errors.code_of(err) == err_clock_regression
 		unsafe { err.free() }
 		reg = true
-		0
 	}
 	assert reg
 	c.destroy()
@@ -240,9 +240,9 @@ fn law_stress_worker(mut arg LawStressArg) {
 	for i in 0 .. 300 {
 		k := rng.next_u64() % 24
 		w := (rng.next_u64() % 3) + 1
-		_ = arg.cache.set(k, i, w, no_expiry()) or {
+		if _ := arg.cache.set(k, i, w, no_expiry()) {
+		} else {
 			unsafe { err.free() }
-			false
 		}
 		_ = arg.cache.get(k)
 		_ = arg.cache.peek(k)

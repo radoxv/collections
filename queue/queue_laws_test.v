@@ -16,13 +16,93 @@ fn assert_law_ring_try_push(mut r Ring[int], val int, expected bool) ! {
 
 fn assert_law_queue_try_push_closed(mut q Queue[u64], val u64) {
 	mut post_closed := false
-	_ = q.try_push(val) or {
+	if _ := q.try_push(val) {
+	} else {
 		assert errors.code_of(err) == err_closed
 		unsafe { err.free() }
 		post_closed = true
-		false
 	}
 	assert post_closed
+}
+
+fn check_ring_model_refinement(cap int, rng_in u64) !u64 {
+	mut rng_state := rng_in
+	mut r := new_ring[int](cap)!
+	mut model := []int{cap: 1200}
+	defer {
+		unsafe { model.free() }
+	}
+	mut model_head := 0
+
+	for step in 0 .. 1200 {
+		rng_state = lcg_next(rng_state)
+		op := int((rng_state >> 32) % 10)
+		model_len := model.len - model_head
+		// State-aware mix: push, try_push, pop, peek, iter check, clear.
+		if op < 4 {
+			val := step + 1
+			if model_len >= cap {
+				mut failed := false
+				r.push(val) or {
+					assert errors.code_of(err) == err_full
+					unsafe { err.free() }
+					failed = true
+				}
+				assert failed
+			} else {
+				r.push(val)!
+				model << val
+			}
+		} else if op < 6 {
+			val := step + 10000
+			if model_len >= cap {
+				assert_law_ring_try_push(mut r, val, false)!
+			} else {
+				assert_law_ring_try_push(mut r, val, true)!
+				model << val
+			}
+		} else if op < 8 {
+			got := r.pop()
+			if model_len == 0 {
+				assert got == none
+			} else {
+				assert got or { -1 } == model[model_head]
+				model_head++
+			}
+		} else if op == 8 {
+			pk := r.peek()
+			if model_len == 0 {
+				assert pk == none
+			} else {
+				assert pk or { -1 } == model[model_head]
+			}
+			// Verify iterator matches model.
+			mut it := r.iter()
+			mut idx := 0
+			for v in it {
+				assert idx < model_len
+				assert v == model[model_head + idx]
+				idx++
+			}
+			assert idx == model_len
+		} else {
+			// Periodic clear and reuse.
+			if step % 97 == 0 {
+				r.clear()
+				model.clear()
+				model_head = 0
+			}
+		}
+
+		cur_len := model.len - model_head
+		assert r.len() == cur_len
+		assert r.cap() == cap
+		assert r.is_empty() == (cur_len == 0)
+		assert r.is_full() == (cur_len == cap)
+	}
+
+	r.destroy()
+	return rng_state
 }
 
 fn test_law_ring_model_refinement_and_error_atomicity() ! {
@@ -33,79 +113,7 @@ fn test_law_ring_model_refinement_and_error_atomicity() ! {
 	mut rng := u64(0x517cc1b727220a95)
 
 	for cap in caps {
-		mut r := new_ring[int](cap)!
-		mut model := []int{cap: 1200}
-		mut model_head := 0
-
-		for step in 0 .. 1200 {
-			rng = lcg_next(rng)
-			op := int((rng >> 32) % 10)
-			model_len := model.len - model_head
-			// State-aware mix: push, try_push, pop, peek, iter check, clear.
-			if op < 4 {
-				val := step + 1
-				if model_len >= cap {
-					mut failed := false
-					r.push(val) or {
-						assert errors.code_of(err) == err_full
-						unsafe { err.free() }
-						failed = true
-					}
-					assert failed
-				} else {
-					r.push(val)!
-					model << val
-				}
-			} else if op < 6 {
-				val := step + 10000
-				if model_len >= cap {
-					assert_law_ring_try_push(mut r, val, false)!
-				} else {
-					assert_law_ring_try_push(mut r, val, true)!
-					model << val
-				}
-			} else if op < 8 {
-				got := r.pop()
-				if model_len == 0 {
-					assert got == none
-				} else {
-					assert got or { -1 } == model[model_head]
-					model_head++
-				}
-			} else if op == 8 {
-				pk := r.peek()
-				if model_len == 0 {
-					assert pk == none
-				} else {
-					assert pk or { -1 } == model[model_head]
-				}
-				// Verify iterator matches model.
-				mut it := r.iter()
-				mut idx := 0
-				for v in it {
-					assert idx < model_len
-					assert v == model[model_head + idx]
-					idx++
-				}
-				assert idx == model_len
-			} else {
-				// Periodic clear and reuse.
-				if step % 97 == 0 {
-					r.clear()
-					model.clear()
-					model_head = 0
-				}
-			}
-
-			cur_len := model.len - model_head
-			assert r.len() == cur_len
-			assert r.cap() == cap
-			assert r.is_empty() == (cur_len == 0)
-			assert r.is_full() == (cur_len == cap)
-		}
-
-		unsafe { model.free() }
-		r.destroy()
+		rng = check_ring_model_refinement(cap, rng)!
 	}
 }
 
