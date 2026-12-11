@@ -12,6 +12,8 @@ module; `slots`, `queue`, `bitset`, `hash`, `tree`, `cache`, `text`,
 - **Ownership, manual memory, or threads:** read `docs/ownership-lifetime.md`.
 - **Covered behavior:** read the relevant `.drift/contracts/collections-<module>.toml`
   (`collections-core.toml` for the root) and follow `docs/contract.md`.
+- **V compiler or `vlib` bugs:** follow the
+  [upstream V guide](https://github.com/radoxv/.github/blob/main/docs/upstream-v.md).
 
 ## Invariants
 
@@ -31,7 +33,9 @@ module; `slots`, `queue`, `bitset`, `hash`, `tree`, `cache`, `text`,
   Approval and signing belong strictly to the owner.
 - Update `CHANGELOG.md` under `## [Unreleased]` for code, build, and contract
   PRs, unless the PR has `skip-changelog`. Consider
-  [Countergreen](https://github.com/rad-ox/countergreen) on green code PRs.
+  [Countergreen](https://github.com/rad-ox/countergreen) on green code PRs and
+  [Assertide](https://github.com/rad-ox/assertide) for evidence-bound completion
+  or release checks.
 
 ## Verify
 
