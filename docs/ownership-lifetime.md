@@ -80,10 +80,10 @@ V does not provide static affine/move-only borrow checking or automatic RAII des
 
 ---
 
-## 4. V 0.5.3 `-gc none` & `vlint` (`VL001`–`VL046`) Engineering Invariants
+## 4. V 0.5.3 `-gc none` & `vlint` v2 Engineering Invariants
 
 1. **No fixed-size array fields in generic structs with `mut` methods:** Empirically verified on V 0.5.3 (`c53fad0`): a struct field `buf [N]T` inside a generic container triggers `memdup` heap promotion on stack locals under `-gc none`. `SmallVec[T]` uses 8 explicit inline scalar slots (`e0..e7 T`) for zero-heap inline storage, and `spatial.Ray3` uses scalar `ox, oy, oz, dx, dy, dz f64` fields — verified 0 leaks under LSan.
 2. **No `&Container` captured inside returned iterators:** Iterators capture internal raw pointers/metadata rather than `&Container`, preventing `memdup` promotion of stack-allocated containers.
 3. **Isolated narrow-scalar Result unwraps (`call_provenance_borrow`):** In V 0.5.3, unwrapping narrow-scalar Results (`!u8`, `!u16`, `!i32`, `!bool`) in the same function body that owns stack-allocated resource structs can trigger `memdup` promotion; isolate narrow-scalar checks into `mut &T` / `&T` helpers where needed.
-4. **Static-literal errors only:** Every error returned by `radoxv/collections` uses `base.errors.new_literal(err_code, category, 'static literal')` and callers under `-gc none` release caught errors with `errors.destroy_error(err)` (`VL006`).
-5. **`vlint` policy:** `vlint.toml` enforces `gc_none = true`, `v_version = "0.5.3"`, `VL040`–`VL046 = "error"`, and `VL002`/`VL003`/`VL006`/`VL014`/`VL016`/`VL032`–`VL038 = "error"` with 0 errors and 0 warnings.
+4. **Static-literal errors only:** Every error returned by `radoxv/collections` uses `base.errors.new_literal(err_code, category, 'static literal')` and callers under `-gc none` release caught errors with `errors.destroy_error(err)` (`mem-or-err-leak`).
+5. **`vlint` policy:** `vlint.toml` enables all 61 rules from the v2 `gc-none-v053` template, with `gc_none = true` and `v_version = "0.5.3"`. `make lint` requires zero errors and zero warnings.

@@ -15,11 +15,9 @@ concurrency:
 
 jobs:
   ci:
-    uses: radoxv/.github/.github/workflows/v-library-ci.yml@da0708452a3cd369b9f6bbbd46c31ea8c061b220 # main
+    uses: radoxv/.github/.github/workflows/v-library-ci.yml@8f970bf839a648ab45cd948f2de1fad037bd91a4 # main
     with:
       v_deps: 'radoxv/base@v0.2.0:base,radoxv/memory@v0.1.0:memory'
-      vlint_version: '0.2.1'
-      vlint_sha256: '60839bb64980a591a4cccb55dc84ce1a0a1b90ac506e34e27cfa86a92239617b'
       run_ext_probe: true
       run_lsan: true
       run_tsan: true

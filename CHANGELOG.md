@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Adopt the 61-rule `vlint` v2 policy and inherit schema-aware linter selection from the shared CI workflow.
+
 ## 0.1.1 — 2026-12-11
 
 - Harden all 16 raw `vcalloc` allocations in `collections.bitset` and `collections.tree` with checked `u64` byte-product overflow bounds and explicit `nil` checks (`VL061`).

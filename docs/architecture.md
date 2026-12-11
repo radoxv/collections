@@ -41,7 +41,7 @@ docs/
   config.toml                     # Area configuration (owner approval required)
   profiles/collections-api@1.toml # Typed domain profile
   contracts/collections-*.toml    # 12 behavioural contracts
-vlint.toml                        # Fail-closed vlint policy (gc_none = true, v_version = "0.5.3", VL040-VL046 errors)
+vlint.toml                        # Fail-closed vlint v2 policy (gc_none = true, v_version = "0.5.3")
 examples/                         # Minimal compilable usage examples
 tools/                            # Dev-only scripts, pinned tools/v-commit, and tools/drift/ (bridge, tests, runners)
 ```
@@ -91,7 +91,7 @@ on `kernels` or `cpu`:
   and portable V binary/layout operations instead of runtime CPU topology probes.
 - `collections.bitset` and `collections.hash` use portable 64-bit word popcount
   and 1-byte Swiss-table control scanning without ISA-specific headers or flags
-  (`vlint` `VL045`).
+  (`vlint` `ffi-isa-header-hazard`).
 
 ### B. Self-Contained Spatial Indexing Descriptors (Zero `geometry` Dependency)
 Unlike `memory.compact` (which was excluded from `radoxv/memory` to prevent a
