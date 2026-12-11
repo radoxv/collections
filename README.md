@@ -15,7 +15,7 @@ indexes, and static search layouts.
   collation explicitly. Zero values and `.unset` policies fail closed rather
   than silently selecting hidden defaults.
 - Use default GC or `-gc none`. [`radoxv/base`](https://github.com/radoxv/base)
-  (`0.2.0`) and [`radoxv/memory`](https://github.com/radoxv/memory) (`0.1.0`)
+  (`0.2.2`) and [`radoxv/memory`](https://github.com/radoxv/memory) (`0.1.0`)
   are the **only** external runtime dependencies (Level-3 acyclic DAG).
 
 ## Installation
@@ -114,8 +114,8 @@ search layouts.
 
 ## Verification & Development
 
-Toolchain: **V 0.5.3**, **`vlint` 0.3.0 or later** (policy schema v2), and **DRIFT 0.14.1**
-(12 contracts / 120 cases). Install `radoxv/base` 0.2.0 and `radoxv/memory` 0.1.0
+Toolchain: **V 0.5.3**, **`vlint` 0.3.1 or later** (policy schema v2), and **DRIFT 0.14.1**
+(12 contracts / 120 cases). Install `radoxv/base` 0.2.2 and `radoxv/memory` 0.1.0
 in `~/.vmodules/` or check them out as siblings named `base` and `memory`.
 
 ```sh

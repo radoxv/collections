@@ -70,7 +70,7 @@ radoxv/collections (Level 3):
 
 Sole external runtime dependencies:
   radoxv/memory (v0.1.0, Level 2)   ──► radoxv/base
-  radoxv/base   (v0.2.0, Level 1)   ──► (vlib only)
+  radoxv/base   (v0.2.2, Level 1)   ──► (vlib only)
 ```
 
 ### Runtime vs Dev Import Separation

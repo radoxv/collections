@@ -4,7 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
-- Adopt the 61-rule `vlint` v2 policy and inherit schema-aware linter selection from the shared CI workflow.
+- Adopt the `vlint` v2 policy and inherit schema-aware linter selection from the shared CI workflow.
+- Pin `radoxv/base` to `v0.2.2` in CI and enable all 66 `vlint` 0.3.1 rules.
 
 ## 0.1.1 — 2026-12-11
 
