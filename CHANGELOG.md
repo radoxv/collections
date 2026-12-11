@@ -4,10 +4,12 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.1.1 — 2026-12-11
+
 - Harden all 16 raw `vcalloc` allocations in `collections.bitset` and `collections.tree` with checked `u64` byte-product overflow bounds and explicit `nil` checks (`VL061`).
 - Harden native test and law suites against `-gc none` error-path rollback leaks (`VL051`), anonymous slice arguments (`VL050`), and V 0.5.3 combined-test blank-discard `or`-blocks (`VL060`).
 - Add repeatable seeded differential benchmarks (`tools/bench/collections_bench.v`, `make bench`, and `docs/benchmarks.md`) covering `hash` vs native V `map`, `search` static layouts, and `queue` throughput with quality-equivalence assertions.
-- Align `make vet` with CI per-file `v vet` coverage and pin the reusable CI workflow in `.github/workflows/ci.yml` to commit SHA `da0708452a3cd369b9f6bbbd46c31ea8c061b220`.
+- Align `make vet` with CI per-file `v vet` coverage, ensure `make lint` prints diagnostics under `set -e`, and pin the reusable CI workflow in `.github/workflows/ci.yml` to commit SHA `da0708452a3cd369b9f6bbbd46c31ea8c061b220`.
 
 ## 0.1.0 — 2026-12-09
 
