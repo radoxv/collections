@@ -8,7 +8,7 @@ import base.errors
 import base.resources
 
 // version is the current library release version matching v.mod.
-pub const version = '0.1.0'
+pub const version = '0.1.1'
 
 // small_vec_inline_cap is the maximum inline capacity supported by SmallVec[T].
 pub const small_vec_inline_cap = 8

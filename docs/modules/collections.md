@@ -23,7 +23,7 @@ External runtime dependencies: `memory`, `base.errors`, `base.resources`.
 ## Public Types & API
 
 ### Shared Total-Order Comparators
-- `pub const version = '0.1.0'`
+- `pub const version = '0.1.1'` (matches `v.mod`)
 - `pub const small_vec_inline_cap = 8`
 - `pub type CompareFn[T] = fn (T, T) int` — returns `< 0` if `a < b`, `0` if `a == b`, `> 0` if `a > b`. Must define a strict weak / total order.
 - Built-in total comparators (0 allocations): `compare_int`, `compare_i64`, `compare_u64`, `compare_u32`, `compare_string`.
