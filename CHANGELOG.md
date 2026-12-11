@@ -4,6 +4,7 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Enable `vlint` 0.3.2 rules (`ffi-win-proto-conflict`, `mem-vlib-log-leak`) in `vlint.toml` and link `upstream-v.md` and Assertide in `AGENTS.md`.
 - Adopt the `vlint` v2 policy and inherit schema-aware linter selection from the shared CI workflow.
 - Pin `radoxv/base` to `v0.2.2` in CI and enable all 66 `vlint` 0.3.1 rules.
 
