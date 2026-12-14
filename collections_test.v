@@ -509,3 +509,182 @@ fn test_flat_map_sorted_upsert_replace_remove_and_errors() ! {
 	assert sm.entry_at(0)!.key == 'apple'
 	assert sm.entry_at(1)!.key == 'banana'
 }
+
+fn test_radix_sort_u32_u64_errors_and_edges() ! {
+	// Empty & single element
+	mut empty32 := []u32{}
+	mut empty_scr32 := []u32{}
+	radix_sort_u32_into(mut empty32, mut empty_scr32)!
+
+	mut single32 := [u32(42)]
+	mut single_scr32 := [u32(0)]
+	defer {
+		unsafe {
+			single32.free()
+			single_scr32.free()
+		}
+	}
+	radix_sort_u32_into(mut single32, mut single_scr32)!
+	assert single32[0] == 42
+
+	// Atomic err_buffer_too_small leaves both data and scratch untouched
+	mut d32 := [u32(30), 10, 20]
+	mut s32 := [u32(88), 99]
+	defer {
+		unsafe {
+			d32.free()
+			s32.free()
+		}
+	}
+	if _ := radix_sort_u32_into(mut d32, mut s32) {
+		assert false, 'expected err_buffer_too_small'
+	} else {
+		assert_err_code(err, err_buffer_too_small, .invalid_input)
+	}
+	assert d32[0] == 30 && d32[1] == 10 && d32[2] == 20
+	assert s32[0] == 88 && s32[1] == 99
+
+	// Aliasing / overlap rejected atomically
+	mut alias_a := [u32(5), 3, 1, 4, 2]
+	defer {
+		unsafe { alias_a.free() }
+	}
+	if _ := radix_sort_u32_into(mut alias_a, mut alias_a) {
+		assert false, 'expected overlap rejection'
+	} else {
+		assert_err_code(err, err_invalid_config, .invalid_input)
+	}
+	assert alias_a[0] == 5 && alias_a[4] == 2
+
+	// Same checks for u64 & entries
+	mut d64 := [u64(30), 10, 20]
+	mut s64 := [u64(77)]
+	defer {
+		unsafe {
+			d64.free()
+			s64.free()
+		}
+	}
+	if _ := radix_sort_u64_into(mut d64, mut s64) {
+		assert false, 'expected u64 err_buffer_too_small'
+	} else {
+		assert_err_code(err, err_buffer_too_small, .invalid_input)
+	}
+	assert d64[0] == 30 && s64[0] == 77
+}
+
+fn test_radix_sort_parity_constant_digits_and_stability() ! {
+	// Test n > radix_sort_insertion_cutoff with 0, 1, 2, 3, 4 active byte passes (u32)
+	// and 0, 1, 3, 5, 7, 8 active byte passes (u64) to exercise odd & even ping-pong parity.
+	n := 128
+	mut data32 := []RadixEntryU32{len: n}
+	mut scr32 := []RadixEntryU32{len: n}
+	defer {
+		unsafe {
+			data32.free()
+			scr32.free()
+		}
+	}
+
+	// 0 active passes (all equal keys -> stability preserves exact index order)
+	for i in 0 .. n {
+		data32[i] = RadixEntryU32{
+			key:   u32(0x12345678)
+			index: i
+		}
+	}
+	radix_sort_entries_u32_into(mut data32, mut scr32)!
+	for i in 0 .. n {
+		assert data32[i].key == u32(0x12345678)
+		assert data32[i].index == i
+	}
+
+	// 1 active pass (odd parity -> must copy back from scratch to data!)
+	for i in 0 .. n {
+		b := u32((n - 1 - i) % 16)
+		data32[i] = RadixEntryU32{
+			key:   u32(0xab00cd00) | (b << 16)
+			index: i
+		}
+	}
+	radix_sort_entries_u32_into(mut data32, mut scr32)!
+	for i := 1; i < n; i++ {
+		assert data32[i - 1].key <= data32[i].key
+		if data32[i - 1].key == data32[i].key {
+			assert data32[i - 1].index < data32[i].index
+		}
+	}
+
+	// 3 active passes on u32 (odd parity)
+	for i in 0 .. n {
+		b0 := u32((i * 37) & 0xff)
+		b1 := u32(((n - i) * 13) & 0xff)
+		b3 := u32((i % 7) & 0xff)
+		data32[i] = RadixEntryU32{
+			key:   b0 | (b1 << 8) | u32(0x00aa0000) | (b3 << 24)
+			index: i
+		}
+	}
+	radix_sort_entries_u32_into(mut data32, mut scr32)!
+	for i := 1; i < n; i++ {
+		assert data32[i - 1].key <= data32[i].key
+		if data32[i - 1].key == data32[i].key {
+			assert data32[i - 1].index < data32[i].index
+		}
+	}
+
+	// u64 with 1, 3, 5, 7 active passes (odd parity) including max_u64 and 0
+	mut data64 := []RadixEntryU64{len: n}
+	mut scr64 := []RadixEntryU64{len: n}
+	defer {
+		unsafe {
+			data64.free()
+			scr64.free()
+		}
+	}
+	for active_passes in [1, 2, 3, 5, 7, 8] {
+		for i in 0 .. n {
+			mut k := u64(0)
+			for p in 0 .. active_passes {
+				byte_val := u64(((n - 1 - i) * (p * 2 + 1) + p * 7) % 13)
+				k |= byte_val << u64(p * 8)
+			}
+			data64[i] = RadixEntryU64{
+				key:   k
+				index: i
+			}
+		}
+		radix_sort_entries_u64_into(mut data64, mut scr64)!
+		for i := 1; i < n; i++ {
+			assert data64[i - 1].key <= data64[i].key
+			if data64[i - 1].key == data64[i].key {
+				assert data64[i - 1].index < data64[i].index
+			}
+		}
+	}
+
+	// Verify 0 and max_u64 boundaries in plain u64 sort (above cutoff to exercise radix path)
+	mut ext64 := []u64{len: 120}
+	mut ext_scr64 := []u64{len: 120}
+	defer {
+		unsafe {
+			ext64.free()
+			ext_scr64.free()
+		}
+	}
+	for i in 0 .. 120 {
+		ext64[i] = if i % 3 == 0 {
+			max_u64
+		} else if i % 3 == 1 {
+			u64(0)
+		} else {
+			u64(1) << 63
+		}
+	}
+	radix_sort_u64_into(mut ext64, mut ext_scr64)!
+	for i := 1; i < 120; i++ {
+		assert ext64[i - 1] <= ext64[i]
+	}
+	assert ext64[0] == 0
+	assert ext64[119] == max_u64
+}

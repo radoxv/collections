@@ -65,7 +65,7 @@ types. Avoid filler suffixes (`Manager`, `Helper`, `Service`, `Base`, `Impl`).
 | `freeze` | Finalize a `Transient*` builder into an immutable snapshot | Leaving a mutable alias behind |
 | `estimate` | Approximate sketch estimate (`CountMin.estimate`, `Hll.estimate`, `TinyLfuPolicy.estimate`) | Exact cardinality |
 | `as_view` / `dense_view` | Borrowed non-owning `memory.View[T]` | Heap-allocating clone |
-| `copy_into` / `*_into` | Overwrite caller-provided `out[0..n]` (`out.len >= n`), zero growth | Appending or reallocating output |
+| `copy_into` / `*_into` | Overwrite caller-provided `out[0..n]` (`out.len >= n`), zero growth; documented exception: `radix_sort_*_into(mut data, mut scratch) !` sorts `data` in place using caller-provided `scratch` (unspecified contents on success, both slices untouched on error) | Appending or reallocating output |
 | `iter` / `next` | Native V iterator (`next() ?T`) or fallible cursor (`next() !(T, bool)`) | Capturing `&Container` (heap-promotion hazard) |
 
 ## 3. Absence, Errors, and Codes

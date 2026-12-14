@@ -17,10 +17,11 @@ B+trees belong in downstream storage adapters. Runtime dependencies:
 | `err_duplicate_key` | `20504` | `.conflict` | `insert` attempted on an existing key |
 | `err_not_found` | `20505` | `.not_found` | `IntervalTree.remove` on missing entry ID |
 | `err_invalid_range` | `20506` | `.invalid_input` | `range` with `cmp(lo, hi) > 0`, or `Interval` with `start >= end` |
-| `err_iterator_invalidated` | `20507` | `.conflict` | `BTreeRangeIter` advanced after tree mutation |
+| `err_iterator_invalidated` | `20507` | `.conflict` | `BTreeRangeIter` or `RadixCursor` used after owning tree mutation |
 | `err_empty` | `20508` | `.not_found` | `Heap.replace_top` called on empty heap |
 | `err_overflow` | `20509` | `.invalid_input` | Allocation or capacity overflow |
 | `err_buffer_too_small` | `20510` | `.invalid_input` | Output slice `out.len < match_count` in `range_into` / `overlap_into` (atomic: `out` unchanged) |
+| `err_out_of_bounds` | `20511` | `.invalid_input` | `RadixCursor` child index or edge offset outside valid bounds |
 
 ## Public Types & API
 
@@ -41,12 +42,13 @@ iterators. Not thread-safe. Single owner (`destroy()` idempotent).
 - `pub fn (t &BTree[K, V]) len() int`, `version() u64`, `is_empty() bool`
 - `pub fn (mut t BTree[K, V]) clear()`, `pub fn (mut t BTree[K, V]) destroy()`
 
-### `RadixTree[V]`
+### `RadixTree[V]` & Zero-Allocation `RadixCursor[V]`
 Path-compressed radix tree over owned byte/string keys with explicit
-`max_entries` and `max_key_bytes`. Not thread-safe. Single owner (`destroy()`
-idempotent).
+`max_entries`, `max_key_bytes`, and monotonic mutation version tracking
+(`version() u64`). Not thread-safe. Single owner (`destroy()` idempotent).
 - `pub struct RadixConfig { pub: max_entries int; max_key_bytes int }` (`max_entries >= 1`, `max_key_bytes >= 1`)
 - `pub struct PrefixMatch[V] { pub: matched_len int; value V }`
+- `pub struct RadixStep { pub: matched bool; advanced int }`
 - `pub fn new_radix_tree[V](cfg RadixConfig) !RadixTree[V]`
 - `pub fn (mut r RadixTree[V]) insert(key string, value V) !` — rejects duplicate (`err_duplicate_key`), `key.len > max_key_bytes` (`err_full`), or `len >= max_entries` (`err_full`).
 - `pub fn (mut r RadixTree[V]) set(key string, value V) !`
@@ -54,8 +56,17 @@ idempotent).
 - `pub fn (mut r RadixTree[V]) remove(key string) ?V` — collapses redundant single-child internal nodes.
 - `pub fn (r &RadixTree[V]) longest_prefix(key string) ?PrefixMatch[V]` — returns longest stored prefix of `key` and its value, or `none`.
 - `pub fn (r &RadixTree[V]) prefix_count(prefix string) int` — count of stored keys starting with `prefix`.
-- `pub fn (r &RadixTree[V]) len() int`, `is_empty() bool`
+- `pub fn (r &RadixTree[V]) cursor() !RadixCursor[V]` — opens a zero-allocation, non-owning byte-oriented cursor at the root (no `destroy()` method; owning `RadixTree[V]` must outlive cursor; any mutating `insert`/`set`/`remove`/`clear` invalidates live cursors with `err_iterator_invalidated`).
+- `pub fn (r &RadixTree[V]) len() int`, `version() u64`, `is_empty() bool`
 - `pub fn (mut r RadixTree[V]) clear()`, `pub fn (mut r RadixTree[V]) destroy()`
+- `RadixCursor[V]` methods (0 heap allocations; copy cursor by value for O(1) DFS backtracking; byte-oriented, with Unicode segmentation handled at higher layers):
+  - `is_valid() bool`, `is_pruned() bool`, `depth() int`
+  - `at_node() !bool`, `has_value() !bool`, `value() !(V, bool)`, `prefix_count() !int`
+  - `remaining_edge_len() !int`, `remaining_edge_byte(offset int) !u8`
+  - `step_byte(b u8) !RadixStep`, `step_bytes(prefix []u8) !RadixStep`, `step_prefix(prefix string) !RadixStep` — atomic: partial mismatch leaves cursor unchanged (`RadixStep` avoids V 0.5.3 `vlang/v#33658` narrow-scalar `memdup` on `mut` receivers).
+  - `child_count() !int`, `child_byte(index int) !u8`, `child_cursor(index int) !RadixCursor[V]`
+  - `prune_subtree() !` — prunes descent on this cursor without affecting parent/sibling copies; `reset() !` returns to root and clears pruned state.
+  - **V 0.5.3 `-gc none` note:** narrow-scalar Result methods (`at_node() !bool`, `has_value() !bool`, `child_byte() !u8`, `remaining_edge_byte() !u8`) should be isolated in small helper functions when called inside functions holding stack-owned deferred resources (`vlang/v#33658` / `vlint` `mem-narrow-result-leak`); prefer `value() !(V, bool)` when reading terminal values directly. Any cursor use after `RadixTree.destroy()` (including `is_valid()`) is undefined.
 
 ### `IntervalTree[T]`
 Augmented balanced search tree (AVL) over half-open integer intervals

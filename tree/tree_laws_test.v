@@ -389,3 +389,128 @@ fn test_heap_model_refinement_law() ! {
 	}
 	assert hp.is_empty()
 }
+
+fn radix_cursor_dfs_collect(cur RadixCursor[int], mut path []u8, mut count_out []int, mut sum_out []i64) ! {
+	v, ok := cur.value()!
+	if ok {
+		count_out[0]++
+		sum_out[0] += i64(v)
+	}
+	cc := cur.child_count()!
+	for i in 0 .. cc {
+		b := cur.child_byte(i)!
+		path << b
+		child := cur.child_cursor(i)!
+		radix_cursor_dfs_collect(child, mut path, mut count_out, mut sum_out)!
+		path.delete_last()
+	}
+}
+
+fn verify_radix_cursor_probe(rt &RadixTree[int], p string) ! {
+	mut c := rt.cursor()!
+	mut best_len := -1
+	mut best_val := 0
+	rv, rok := c.value()!
+	if rok {
+		best_len = 0
+		best_val = rv
+	}
+	mut matched_all := true
+	for i in 0 .. p.len {
+		stepped := c.step_byte(p[i])!
+		if !stepped.matched {
+			matched_all = false
+			break
+		}
+		val, has := c.value()!
+		if has {
+			best_len = i + 1
+			best_val = val
+		}
+	}
+	// Compare longest_prefix tracked via cursor against RadixTree.longest_prefix
+	lp := rt.longest_prefix(p)
+	if best_len >= 0 {
+		m := lp or {
+			assert false
+			return
+		}
+		assert m.matched_len == best_len
+		assert m.value == best_val
+	} else {
+		assert lp == none
+	}
+	// Compare exact get and prefix_count
+	expected_pc := rt.prefix_count(p)
+	if matched_all {
+		assert c.prefix_count()! == expected_pc
+		got_v, got_ok := c.value()!
+		if exp_v := rt.get(p) {
+			assert got_ok && got_v == exp_v
+		} else {
+			assert !got_ok
+		}
+	} else {
+		assert expected_pc == 0
+		assert rt.get(p) == none
+	}
+	// Also verify step_prefix reaches identical state
+	mut c2 := rt.cursor()!
+	sp := c2.step_prefix(p)!
+	assert sp.matched == matched_all
+	if matched_all {
+		assert sp.advanced == p.len
+		assert c2.depth() == p.len
+		assert c2.prefix_count()! == expected_pc
+	} else {
+		assert sp.advanced == 0
+		assert c2.depth() == 0
+	}
+}
+
+fn test_law_radix_cursor_exhaustive_oracle() ! {
+	mut rt := new_radix_tree[int](RadixConfig{
+		max_entries:   64
+		max_key_bytes: 32
+	})!
+	defer {
+		rt.destroy()
+	}
+	keys := ['', 'a', 'ab', 'abc', 'abcdef', 'abd', 'abx', 'b', 'ba', 'bar', 'baz', 'bazaar', 'z']
+	defer {
+		unsafe { (&array(&keys)).free() }
+	}
+	mut total_sum := i64(0)
+	for i, k in keys {
+		val := (i + 1) * 17
+		rt.insert(k, val)!
+		total_sum += i64(val)
+	}
+
+	// Verify byte-by-byte cursor parity against RadixTree.get, longest_prefix, and prefix_count
+	// across EVERY prefix (including mid-edge positions and non-existent extensions).
+	probes := ['', 'a', 'ab', 'abc', 'abcd', 'abcde', 'abcdef', 'abcdefg', 'abd', 'abx', 'aby',
+		'b', 'ba', 'bar', 'baz', 'baza', 'bazaa', 'bazaar', 'bazaars', 'z', 'zz', 'x']
+	defer {
+		unsafe { (&array(&probes)).free() }
+	}
+	for p in probes {
+		verify_radix_cursor_probe(&rt, p)!
+	}
+
+	// Exhaustive zero-alloc DFS via child_cursor collects exact count & sum of all keys
+	root_cur := rt.cursor()!
+	mut path := []u8{cap: 32}
+	mut cnt := [0]
+	mut sum := [i64(0)]
+	defer {
+		unsafe {
+			path.free()
+			cnt.free()
+			sum.free()
+		}
+	}
+	radix_cursor_dfs_collect(root_cur, mut path, mut cnt, mut sum)!
+	assert cnt[0] == keys.len
+	assert sum[0] == total_sum
+}

@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "collections-core"
-intent = "Verify bounded FixedVec error atomicity, SmallVec inline-to-spill and copy_into buffer discipline, Deque wrap-around growth, FlatMap sorted uniqueness, and zero-value fail-closed in root module collections."
+intent = "Verify bounded FixedVec error atomicity, SmallVec inline-to-spill and copy_into buffer discipline, Deque wrap-around growth, FlatMap sorted uniqueness, stable 8-bit LSD radix sort with constant-digit skip parity, and zero-value fail-closed in root module collections."
 
 [use]
 profile = "collections-api@1"
@@ -138,6 +138,33 @@ then.error_code = ""
 then.int_output = 200
 then.int_secondary = 250
 then.items = [10, 30]
+
+[cases.radix-sort-stability-odd-parity-and-constant-skip]
+at = ["unit"]
+writes = []
+when.operation = "radix_sort_stability"
+when.int_input = 128
+when.samples = [30, 10, 20, 10, 30]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+then.int_output = 128
+then.items = [10, 10, 20, 30, 30]
+
+[cases.radix-sort-buffer-too-small-atomic]
+at = ["unit"]
+writes = []
+when.operation = "radix_sort_small_scratch"
+when.samples = [30, 10, 20]
+when.int_input = 2
+when.int_arg = 88
+when.int_extra = 99
+then.ok = false
+then.error_code = "20009"
+then.category = "invalid_input"
+then.bool_output = true
+then.items = [30, 10, 20, 88, 99]
 
 [approval]
 behavior_ref = "dr2b:4429ff8d8e17"

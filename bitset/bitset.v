@@ -867,29 +867,144 @@ pub fn (bm &Bitmap) is_canonical() bool {
 	return true
 }
 
+const gallop_ratio_threshold = 16
+
+fn gallop_lower_bound_u16(ptr &u16, start int, len int, target u16) int {
+	if start >= len {
+		return len
+	}
+	if unsafe { ptr[start] } >= target {
+		return start
+	}
+	mut lo := start
+	mut step := 1
+	mut hi := len
+	for {
+		rem := len - lo
+		if step >= rem {
+			hi = len
+			break
+		}
+		probe := lo + step
+		if unsafe { ptr[probe] } < target {
+			lo = probe
+			next_rem := len - lo
+			if step <= next_rem >> 1 {
+				step <<= 1
+			} else {
+				step = next_rem
+			}
+		} else {
+			hi = probe
+			break
+		}
+	}
+	mut l := lo + 1
+	mut r := hi
+	for l < r {
+		mid := l + (r - l) / 2
+		if unsafe { ptr[mid] } < target {
+			l = mid + 1
+		} else {
+			r = mid
+		}
+	}
+	return l
+}
+
+fn intersect_sorted_u16_into(a &u16, a_len int, b &u16, b_len int, dst &u16) int {
+	if a_len <= 0 || b_len <= 0 {
+		return 0
+	}
+	small := if a_len <= b_len { a } else { b }
+	small_len := if a_len <= b_len { a_len } else { b_len }
+	large := if a_len <= b_len { b } else { a }
+	large_len := if a_len <= b_len { b_len } else { a_len }
+	mut n := 0
+	if large_len / small_len >= gallop_ratio_threshold {
+		mut ib := 0
+		for ia := 0; ia < small_len && ib < large_len; ia++ {
+			target := unsafe { small[ia] }
+			ib = gallop_lower_bound_u16(large, ib, large_len, target)
+			if ib < large_len && unsafe { large[ib] } == target {
+				unsafe {
+					dst[n] = target
+				}
+				n++
+				ib++
+			}
+		}
+		return n
+	}
+	mut ia := 0
+	mut ib := 0
+	for ia < small_len && ib < large_len {
+		va := unsafe { small[ia] }
+		vb := unsafe { large[ib] }
+		if va == vb {
+			unsafe {
+				dst[n] = va
+			}
+			n++
+			ia++
+			ib++
+		} else if va < vb {
+			ia++
+		} else {
+			ib++
+		}
+	}
+	return n
+}
+
+fn gallop_lower_bound_containers(arr &RoaringContainer, start int, len int, target u16) int {
+	if start >= len {
+		return len
+	}
+	if unsafe { arr[start].key } >= target {
+		return start
+	}
+	mut lo := start
+	mut step := 1
+	mut hi := len
+	for {
+		rem := len - lo
+		if step >= rem {
+			hi = len
+			break
+		}
+		probe := lo + step
+		if unsafe { arr[probe].key } < target {
+			lo = probe
+			next_rem := len - lo
+			if step <= next_rem >> 1 {
+				step <<= 1
+			} else {
+				step = next_rem
+			}
+		} else {
+			hi = probe
+			break
+		}
+	}
+	mut l := lo + 1
+	mut r := hi
+	for l < r {
+		mid := l + (r - l) / 2
+		if unsafe { arr[mid].key } < target {
+			l = mid + 1
+		} else {
+			r = mid
+		}
+	}
+	return l
+}
+
 fn intersect_containers(a &RoaringContainer, b &RoaringContainer) !(bool, RoaringContainer) {
 	if a.kind == .array_kind && b.kind == .array_kind {
 		max_len := if a.card < b.card { a.card } else { b.card }
 		tmp := alloc_zeroed[u16](max_len, 'array intersection allocation failed')!
-		mut ia := 0
-		mut ib := 0
-		mut n := 0
-		for ia < a.card && ib < b.card {
-			va := unsafe { a.arr_data[ia] }
-			vb := unsafe { b.arr_data[ib] }
-			if va == vb {
-				unsafe {
-					tmp[n] = va
-				}
-				n++
-				ia++
-				ib++
-			} else if va < vb {
-				ia++
-			} else {
-				ib++
-			}
-		}
+		n := intersect_sorted_u16_into(a.arr_data, a.card, b.arr_data, b.card, tmp)
 		if n == 0 {
 			unsafe { free(tmp) }
 			return false, RoaringContainer{}
@@ -1199,25 +1314,52 @@ pub fn (bm &Bitmap) intersection(other &Bitmap) !Bitmap {
 			out.destroy()
 		}
 	}
-	mut ia := 0
-	mut ib := 0
-	for ia < bm.len && ib < other.len {
-		ca := unsafe { &bm.containers[ia] }
-		cb := unsafe { &other.containers[ib] }
-		if ca.key == cb.key {
-			non_empty, mut c := intersect_containers(ca, cb)!
-			if non_empty {
-				out.append_container(c) or {
-					container_destroy(mut c)
-					return err
+	if bm.len > 0 && other.len > 0 {
+		small_arr := if bm.len <= other.len { bm.containers } else { other.containers }
+		small_len := if bm.len <= other.len { bm.len } else { other.len }
+		large_arr := if bm.len <= other.len { other.containers } else { bm.containers }
+		large_len := if bm.len <= other.len { other.len } else { bm.len }
+		if large_len / small_len >= gallop_ratio_threshold {
+			mut ib := 0
+			for ia := 0; ia < small_len && ib < large_len; ia++ {
+				ca := unsafe { &small_arr[ia] }
+				ib = gallop_lower_bound_containers(large_arr, ib, large_len, ca.key)
+				if ib < large_len {
+					cb := unsafe { &large_arr[ib] }
+					if cb.key == ca.key {
+						non_empty, mut c := intersect_containers(ca, cb)!
+						if non_empty {
+							out.append_container(c) or {
+								container_destroy(mut c)
+								return err
+							}
+						}
+						ib++
+					}
 				}
 			}
-			ia++
-			ib++
-		} else if ca.key < cb.key {
-			ia++
 		} else {
-			ib++
+			mut ia := 0
+			mut ib := 0
+			for ia < small_len && ib < large_len {
+				ca := unsafe { &small_arr[ia] }
+				cb := unsafe { &large_arr[ib] }
+				if ca.key == cb.key {
+					non_empty, mut c := intersect_containers(ca, cb)!
+					if non_empty {
+						out.append_container(c) or {
+							container_destroy(mut c)
+							return err
+						}
+					}
+					ia++
+					ib++
+				} else if ca.key < cb.key {
+					ia++
+				} else {
+					ib++
+				}
+			}
 		}
 	}
 	ok = true
@@ -1626,6 +1768,11 @@ pub fn (s &SelectIndex) total_ones() int {
 	return if s.is_valid() { s.total } else { 0 }
 }
 
+// total_zeros returns the total number of unset bits in the indexed snapshot.
+pub fn (s &SelectIndex) total_zeros() int {
+	return if s.is_valid() { s.universe_bits - s.total } else { 0 }
+}
+
 // select returns the 0-based bit index of the k-th set bit, or none if k < 0 || k >= total_ones.
 pub fn (s &SelectIndex) select(k int) ?int {
 	if !s.is_valid() || k < 0 || k >= s.total {
@@ -1643,6 +1790,38 @@ pub fn (s &SelectIndex) select(k int) ?int {
 	}
 	mut rem := k - unsafe { s.prefix[lo] }
 	mut word := unsafe { s.words[lo] }
+	for rem > 0 {
+		word &= word - 1
+		rem--
+	}
+	tz := bits.trailing_zeros_64(word)
+	return lo * 64 + tz
+}
+
+// select_zero returns the 0-based bit index of the k-th unset bit, or none if k < 0 || k >= total_zeros.
+pub fn (s &SelectIndex) select_zero(k int) ?int {
+	if !s.is_valid() || k < 0 || k >= s.universe_bits - s.total {
+		return none
+	}
+	mut lo := 0
+	mut hi := s.word_count - 1
+	for lo < hi {
+		mid := lo + (hi - lo + 1) / 2
+		zeros_before := mid * 64 - unsafe { s.prefix[mid] }
+		if zeros_before <= k {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	mut rem := k - (lo * 64 - unsafe { s.prefix[lo] })
+	mut word := ~unsafe { s.words[lo] }
+	if lo == s.word_count - 1 {
+		rem_bits := s.universe_bits & 63
+		if rem_bits != 0 {
+			word &= (u64(1) << u64(rem_bits)) - 1
+		}
+	}
 	for rem > 0 {
 		word &= word - 1
 		rem--

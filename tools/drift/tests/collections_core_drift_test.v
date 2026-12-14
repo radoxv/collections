@@ -297,6 +297,113 @@ fn run_core_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				items_out << json2.Any(i64(fm.entry_at(i)!.key))
 			}
 		}
+		'radix_sort_stability' {
+			n := int(ctx.when_int(case_id, 'int_input')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			vals := decode_int_samples(samples_any)!
+			defer {
+				unsafe { vals.free() }
+			}
+			// Small batch <= cutoff + stability check
+			mut small_data := []collections.RadixEntryU32{cap: vals.len}
+			mut small_scr := []collections.RadixEntryU32{len: vals.len}
+			defer {
+				unsafe {
+					small_data.free()
+					small_scr.free()
+				}
+			}
+			for i, v in vals {
+				small_data << collections.RadixEntryU32{
+					key:   u32(v)
+					index: i
+				}
+			}
+			collections.radix_sort_entries_u32_into(mut small_data, mut small_scr)!
+			mut small_stable := true
+			items_out = []json2.Any{cap: small_data.len}
+			for i, e in small_data {
+				items_out << json2.Any(i64(e.key))
+				if i > 0 && small_data[i - 1].key == e.key && small_data[i - 1].index >= e.index {
+					small_stable = false
+				}
+			}
+			// Large batch > cutoff with 1 active byte (odd ping-pong parity) on u64 entries
+			mut big_data := []collections.RadixEntryU64{len: n}
+			mut big_scr := []collections.RadixEntryU64{len: n}
+			defer {
+				unsafe {
+					big_data.free()
+					big_scr.free()
+				}
+			}
+			for i in 0 .. n {
+				byte_v := u64((n - 1 - i) % 13)
+				big_data[i] = collections.RadixEntryU64{
+					key:   u64(0xaa00bb00cc00dd00) | (byte_v << 16)
+					index: i
+				}
+			}
+			collections.radix_sort_entries_u64_into(mut big_data, mut big_scr)!
+			mut big_ok := true
+			for i := 1; i < n; i++ {
+				if big_data[i - 1].key > big_data[i].key {
+					big_ok = false
+				}
+				if big_data[i - 1].key == big_data[i].key
+					&& big_data[i - 1].index >= big_data[i].index {
+					big_ok = false
+				}
+			}
+			bool_out = small_stable
+			bool_sec = big_ok
+			int_out = i64(big_data.len)
+		}
+		'radix_sort_small_scratch' {
+			scr_len := int(ctx.when_int(case_id, 'int_input')!)
+			fill0 := u32(ctx.when_int(case_id, 'int_arg')!)
+			fill1 := u32(ctx.when_int(case_id, 'int_extra')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			vals := decode_int_samples(samples_any)!
+			defer {
+				unsafe { vals.free() }
+			}
+			mut data := []u32{cap: vals.len}
+			for v in vals {
+				data << u32(v)
+			}
+			mut scr := []u32{len: scr_len}
+			defer {
+				unsafe {
+					data.free()
+					scr.free()
+				}
+			}
+			if scr_len >= 2 {
+				scr[0] = fill0
+				scr[1] = fill1
+			}
+			if _ := collections.radix_sort_u32_into(mut data, mut scr) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			// Also verify aliasing rejection
+			if _ := collections.radix_sort_u32_into(mut data, mut data) {
+			} else {
+				bool_out = errors.code_of(err) == collections.err_invalid_config
+				errors.destroy_error(err)
+			}
+			items_out = []json2.Any{cap: data.len + scr.len}
+			for v in data {
+				items_out << json2.Any(i64(v))
+			}
+			for v in scr {
+				items_out << json2.Any(i64(v))
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -342,6 +449,8 @@ fn test_collections_core_contract() ! {
 		'deque-invalid-config-rejected',
 		'flat-map-sorted-and-duplicate-rejected',
 		'flat-map-replace-and-remove',
+		'radix-sort-stability-odd-parity-and-constant-skip',
+		'radix-sort-buffer-too-small-atomic',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'collections-core'

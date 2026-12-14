@@ -370,3 +370,187 @@ fn test_prefix_index_nul_terminated_views() ! {
 		assert unsafe { s.str[s.len] } == 0
 	}
 }
+
+fn compare_int_desc(a int, b int) int {
+	return collections.compare_int(b, a)
+}
+
+fn test_sorted_view_intersect_into_galloping_and_errors() ! {
+	// Zero-value rejection
+	zv := SortedView[int]{}
+	mut small_items := [1, 10, 10, 500]
+	mut large_items := []int{cap: 512}
+	for i in 0 .. 512 {
+		large_items << i * 2
+	}
+	large_items[5] = 10
+	large_items[6] = 10
+	mut dst := []int{len: 8, init: 77}
+	defer {
+		unsafe {
+			small_items.free()
+			large_items.free()
+			dst.free()
+		}
+	}
+	sv_small := new_sorted_view[int](small_items, collections.compare_int)!
+	sv_large := new_sorted_view[int](large_items, collections.compare_int)!
+
+	if _ := zv.intersect_into(sv_small, mut dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+
+	// Comparator mismatch rejected
+	mut desc_items := [10, 5, 1]
+	defer {
+		unsafe { desc_items.free() }
+	}
+	sv_desc := new_sorted_view[int](desc_items, compare_int_desc)!
+	if _ := sv_small.intersect_into(sv_desc, mut dst) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// Overlapping dst rejected atomically
+	if _ := sv_small.intersect_into(sv_large, mut small_items) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// Skewed galloping intersection (ratio 128 >= 16) with duplicates
+	n := sv_small.intersect_into(sv_large, mut dst)!
+	assert n == 3
+	assert dst[0] == 10 && dst[1] == 10 && dst[2] == 500
+	assert dst[3] == 77 // tail untouched
+
+	// Atomic err_buffer_too_small leaves dst intact
+	mut tiny := [91, 92]
+	defer {
+		unsafe { tiny.free() }
+	}
+	if _ := sv_small.intersect_into(sv_large, mut tiny) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_buffer_too_small
+		errors.destroy_error(err)
+	}
+	assert tiny[0] == 91 && tiny[1] == 92
+}
+
+fn test_elias_fano_edges_and_errors() ! {
+	// Zero-value fail closed
+	mut zef := EliasFano{}
+	assert zef.len() == 0
+	assert zef.is_empty()
+	assert zef.lower_bound(0) == 0
+	assert zef.rank(10) == 0
+	assert zef.next_geq(0) == none
+	assert !zef.contains(0)
+	if _ := zef.at(0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	zef.destroy()
+
+	// Unsorted rejected
+	mut bad := [u64(5), 3, 7]
+	defer {
+		unsafe { bad.free() }
+	}
+	if mut ef := new_elias_fano(bad) {
+		ef.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_not_sorted
+		errors.destroy_error(err)
+	}
+
+	// Empty list
+	mut empty := []u64{}
+	mut ef_empty := new_elias_fano(empty)!
+	defer {
+		ef_empty.destroy()
+	}
+	assert ef_empty.len() == 0
+	assert ef_empty.is_empty()
+	assert ef_empty.byte_len() == 0
+	assert ef_empty.next_geq(0) == none
+	if _ := ef_empty.at(0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_out_of_bounds
+		errors.destroy_error(err)
+	}
+
+	// All zeros
+	mut zeros := [u64(0), 0, 0, 0]
+	defer {
+		unsafe { zeros.free() }
+	}
+	mut ef_z := new_elias_fano(zeros)!
+	defer {
+		ef_z.destroy()
+	}
+	assert ef_z.len() == 4
+	assert ef_z.low_bits() == 0
+	for i in 0 .. 4 {
+		assert ef_z.at(i)! == 0
+	}
+	assert ef_z.lower_bound(0) == 0
+	assert ef_z.lower_bound(1) == 4
+	assert ef_z.next_geq(0)? == EliasFanoMatch{
+		index: 0
+		value: 0
+	}
+	assert ef_z.next_geq(1) == none
+
+	// Single max_u64 and [0, max_u64] (no max_u64 + 1 overflow, l <= 63)
+	mut single_max := [max_u64]
+	defer {
+		unsafe { single_max.free() }
+	}
+	mut ef_sm := new_elias_fano(single_max)!
+	defer {
+		ef_sm.destroy()
+	}
+	assert ef_sm.low_bits() == 63
+	assert ef_sm.at(0)! == max_u64
+	assert ef_sm.lower_bound(max_u64) == 0
+	assert ef_sm.next_geq(max_u64 - 1)? == EliasFanoMatch{
+		index: 0
+		value: max_u64
+	}
+
+	mut extremes := [u64(0), 0, max_u64 - 1, max_u64, max_u64]
+	defer {
+		unsafe { extremes.free() }
+	}
+	mut ef_ext := new_elias_fano(extremes)!
+	defer {
+		ef_ext.destroy()
+	}
+	for i, want in extremes {
+		assert ef_ext.at(i)! == want
+	}
+	assert ef_ext.lower_bound(0) == 0
+	assert ef_ext.lower_bound(1) == 2
+	assert ef_ext.lower_bound(max_u64 - 1) == 2
+	assert ef_ext.lower_bound(max_u64) == 3
+	assert ef_ext.contains(0)
+	assert !ef_ext.contains(1)
+	assert ef_ext.contains(max_u64)
+
+	// Idempotent destroy
+	ef_ext.destroy()
+	ef_ext.destroy()
+	assert ef_ext.len() == 0
+}

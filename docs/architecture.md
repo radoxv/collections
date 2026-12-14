@@ -14,18 +14,18 @@ import paths (`import collections`, `import collections.slots`, …,
 `VMODULES` consumers (verified by `make ext-probe`).
 
 ```text
-collections.v                     # Layer 0: root module `collections` (FixedVec, SmallVec, Deque, FlatMap, CompareFn)
+collections.v                     # Layer 0: root module `collections` (FixedVec, SmallVec, Deque, FlatMap, CompareFn, radix_sort_*_into)
 slots/                            # Layer 2: `collections.slots` (Handle, WrapPolicy, SlotMap, SparseSet, DenseStore)
 queue/                            # Layer 1: `collections.queue` (Ring, Queue, SpscQueue, MpscQueue)
 bitset/                           # Layer 1: `collections.bitset` (BitSet, Bitmap, RankIndex, SelectIndex)
 hash/                             # Layer 2: `collections.hash` (HashSeed, HashBuilder, HashMap, HashSet, RobinHoodMap)
-tree/                             # Layer 2: `collections.tree` (BTree, RadixTree, IntervalTree, Heap)
+tree/                             # Layer 2: `collections.tree` (BTree, RadixTree, RadixCursor, IntervalTree, Heap)
 cache/                            # Layer 3: `collections.cache` (LruCache, TinyLfuPolicy, Cache, ExpiryMode, CacheStats)
 text/                             # Layer 2: `collections.text` (Rope, TextIndex, Interner, GapBuffer)
-probability/                      # Layer 3: `collections.probability` (Bloom, CountMin, Hll, CuckooFilter)
+probability/                      # Layer 3: `collections.probability` (Bloom, CountMin, Hll, CuckooFilter, BinaryFuse8, BinaryFuse16)
 persistent/                       # Layer 3: `collections.persistent` (PersistentMap, PersistentVector, PersistentSet, Transient*)
 spatial/                          # Layer 2: `collections.spatial` (morton2/3, SpatialGrid, QuadTree, Bvh)
-search/                           # Layer 2: `collections.search` (SortedView, Eytzinger, ImplicitBTree, PrefixIndex)
+search/                           # Layer 3: `collections.search` (SortedView, Eytzinger, ImplicitBTree, PrefixIndex, EliasFano)
 docs/
   api-design.md                   # API design conventions and checklist
   architecture.md                 # This document
@@ -58,7 +58,7 @@ radoxv/collections (Level 3):
   Layer 3:  collections.cache       ──► collections.hash, memory, base.errors, base.context, (vlib: sync, sync.stdatomic)
             collections.probability ──► collections.bitset, collections.hash, memory, base.errors, (vlib: math, math.bits)
             collections.persistent  ──► collections.hash, memory, base.errors, (vlib: sync.stdatomic)
-            collections.search      ──► collections, collections.text, memory, base.errors
+            collections.search      ──► collections, collections.text, collections.bitset, memory, base.errors, (vlib: math.bits)
   Layer 2:  collections.slots       ──► memory, base.errors, (vlib: sync.stdatomic)
             collections.hash        ──► memory, base.errors
             collections.tree        ──► collections, memory, base.errors
@@ -69,8 +69,8 @@ radoxv/collections (Level 3):
   Layer 0:  collections             ──► memory, base.errors, base.resources
 
 Sole external runtime dependencies:
-  radoxv/memory (v0.1.0, Level 2)   ──► radoxv/base
-  radoxv/base   (v0.2.2, Level 1)   ──► (vlib only)
+  radoxv/memory (v0.2.0, Level 2)   ──► radoxv/base
+  radoxv/base   (v0.2.4, Level 1)   ──► (vlib only)
 ```
 
 ### Runtime vs Dev Import Separation

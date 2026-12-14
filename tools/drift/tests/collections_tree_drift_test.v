@@ -304,6 +304,72 @@ fn run_tree_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'radix_cursor_prune' {
+			shared_pref := ctx.when_str(case_id, 'text_arg')!
+			branch_tail := ctx.when_str(case_id, 'text_extra')!
+			mut rt := tree.new_radix_tree[int](tree.RadixConfig{
+				max_entries:   16
+				max_key_bytes: 64
+			})!
+			defer {
+				rt.destroy()
+			}
+			rt.insert('/api/v1', 100)!
+			rt.insert('/api/v1/users', 200)!
+			rt.insert('/api/v2/items', 300)!
+
+			mut cur := rt.cursor()!
+			// Step 1 byte mid-edge into '/api/v' -> not at node, no value, prefix_count == 3
+			s0 := cur.step_byte(shared_pref[0])!
+			assert s0.matched
+			_, mid_has := cur.value()!
+			bool_out = mid_has
+			int_out = i64(cur.prefix_count()!)
+
+			// Step remaining bytes to shared node '/api/v'
+			for i := 1; i < shared_pref.len; i++ {
+				si := cur.step_byte(shared_pref[i])!
+				assert si.matched
+			}
+			mut c1 := cur.child_cursor(0)!
+			mut c2 := cur.child_cursor(1)!
+			c1.prune_subtree()!
+			int_ter = i64(c1.child_count()!)
+			sp1 := c1.step_prefix('/users')!
+			assert !sp1.matched
+			sp2 := c2.step_prefix(branch_tail)!
+			assert sp2.matched
+			v2, ok2 := c2.value()!
+			if ok2 {
+				int_sec = i64(v2)
+			}
+		}
+		'radix_cursor_invalidated' {
+			key := ctx.when_str(case_id, 'text_arg')!
+			mut rt := tree.new_radix_tree[int](tree.RadixConfig{
+				max_entries:   16
+				max_key_bytes: 64
+			})!
+			defer {
+				rt.destroy()
+			}
+			rt.insert(key, 100)!
+			mut cur := rt.cursor()!
+			sp := cur.step_prefix(key)!
+			assert sp.matched
+			v, has := cur.value()!
+			if has {
+				int_out = i64(v)
+			}
+			rt.set(key, 999)!
+			if _ := cur.step_byte(u8(`/`)) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -349,6 +415,8 @@ fn test_collections_tree_contract() ! {
 		'interval-tree-duplicate-endpoints-and-double-remove',
 		'heap-priority-order-replace-and-cap',
 		'heap-replace-top-empty-rejected',
+		'radix-cursor-compressed-edge-and-prune',
+		'radix-cursor-invalidated-after-mutation',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'collections-tree'

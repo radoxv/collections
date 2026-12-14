@@ -521,3 +521,263 @@ fn test_law_flat_map_total_order_and_linear_oracle() ! {
 		run_flat_map_law(mc, seed)!
 	}
 }
+
+// Independent stable bottom-up merge sort oracle for AC-26 differential verification.
+fn merge_sort_oracle_u32(mut arr []RadixEntryU32, mut tmp []RadixEntryU32) {
+	n := arr.len
+	mut width := 1
+	for width < n {
+		mut left := 0
+		for left < n {
+			mid := if left + width < n { left + width } else { n }
+			right := if left + 2 * width < n { left + 2 * width } else { n }
+			mut i := left
+			mut j := mid
+			mut k := left
+			for i < mid && j < right {
+				if arr[i].key <= arr[j].key {
+					tmp[k] = arr[i]
+					i++
+				} else {
+					tmp[k] = arr[j]
+					j++
+				}
+				k++
+			}
+			for i < mid {
+				tmp[k] = arr[i]
+				i++
+				k++
+			}
+			for j < right {
+				tmp[k] = arr[j]
+				j++
+				k++
+			}
+			for p := left; p < right; p++ {
+				arr[p] = tmp[p]
+			}
+			left += 2 * width
+		}
+		width *= 2
+	}
+}
+
+fn merge_sort_oracle_u64(mut arr []RadixEntryU64, mut tmp []RadixEntryU64) {
+	n := arr.len
+	mut width := 1
+	for width < n {
+		mut left := 0
+		for left < n {
+			mid := if left + width < n { left + width } else { n }
+			right := if left + 2 * width < n { left + 2 * width } else { n }
+			mut i := left
+			mut j := mid
+			mut k := left
+			for i < mid && j < right {
+				if arr[i].key <= arr[j].key {
+					tmp[k] = arr[i]
+					i++
+				} else {
+					tmp[k] = arr[j]
+					j++
+				}
+				k++
+			}
+			for i < mid {
+				tmp[k] = arr[i]
+				i++
+				k++
+			}
+			for j < right {
+				tmp[k] = arr[j]
+				j++
+				k++
+			}
+			for p := left; p < right; p++ {
+				arr[p] = tmp[p]
+			}
+			left += 2 * width
+		}
+		width *= 2
+	}
+}
+
+fn check_radix_sort_case(n int, pattern int, seed u64) ! {
+	mut rng := new_law_prng(seed)
+	mut got32 := []RadixEntryU32{len: n}
+	mut exp32 := []RadixEntryU32{len: n}
+	mut scr32 := []RadixEntryU32{len: n}
+	mut raw32 := []u32{len: n}
+	mut raw_scr32 := []u32{len: n}
+	mut got64 := []RadixEntryU64{len: n}
+	mut exp64 := []RadixEntryU64{len: n}
+	mut scr64 := []RadixEntryU64{len: n}
+	mut raw64 := []u64{len: n}
+	mut raw_scr64 := []u64{len: n}
+	defer {
+		unsafe {
+			got32.free()
+			exp32.free()
+			scr32.free()
+			raw32.free()
+			raw_scr32.free()
+			got64.free()
+			exp64.free()
+			scr64.free()
+			raw64.free()
+			raw_scr64.free()
+		}
+	}
+
+	for i in 0 .. n {
+		mut k32 := u32(0)
+		mut k64 := u64(0)
+		if pattern == 0 {
+			// Sorted
+			k32 = u32(i)
+			k64 = u64(i)
+		} else if pattern == 1 {
+			// Reverse sorted
+			k32 = u32(n - i)
+			k64 = u64(n - i)
+		} else if pattern == 2 {
+			// All equal
+			k32 = u32(0xdeadbeef)
+			k64 = u64(0xdeadbeefcafebabe)
+		} else if pattern == 3 {
+			// Heavy duplicates + sparse constant bytes (exercises odd/even skips)
+			k32 = u32(0x44000000) | (u32(rng.next_int(17)) << 8)
+			k64 = u64(0xaa00bb00cc00dd00) | (u64(rng.next_int(19)) << 24)
+		} else {
+			// Full random across all bits
+			r := rng.next_u64()
+			k32 = u32(r)
+			k64 = r
+		}
+		got32[i] = RadixEntryU32{
+			key:   k32
+			index: i
+		}
+		exp32[i] = got32[i]
+		raw32[i] = k32
+		got64[i] = RadixEntryU64{
+			key:   k64
+			index: i
+		}
+		exp64[i] = got64[i]
+		raw64[i] = k64
+	}
+
+	radix_sort_entries_u32_into(mut got32, mut scr32)!
+	merge_sort_oracle_u32(mut exp32, mut scr32)
+	radix_sort_u32_into(mut raw32, mut raw_scr32)!
+
+	radix_sort_entries_u64_into(mut got64, mut scr64)!
+	merge_sort_oracle_u64(mut exp64, mut scr64)
+	radix_sort_u64_into(mut raw64, mut raw_scr64)!
+
+	for i in 0 .. n {
+		assert got32[i].key == exp32[i].key
+		assert got32[i].index == exp32[i].index
+		assert raw32[i] == exp32[i].key
+		assert got64[i].key == exp64[i].key
+		assert got64[i].index == exp64[i].index
+		assert raw64[i] == exp64[i].key
+	}
+}
+
+fn test_law_radix_sort_differential_merge_oracle() ! {
+	sizes := [0, 1, 2, 15, 64, 96, 97, 128, 257, 1024]
+	defer {
+		unsafe { sizes.free() }
+	}
+	for s_idx, n in sizes {
+		for pat in 0 .. 5 {
+			check_radix_sort_case(n, pat, u64(0x90001 + s_idx * 97 + pat * 13))!
+		}
+	}
+}
+
+fn check_radix_mask_u32(mask int) ! {
+	n := 110
+	mut got := []RadixEntryU32{len: n}
+	mut exp := []RadixEntryU32{len: n}
+	mut scr := []RadixEntryU32{len: n}
+	defer {
+		unsafe {
+			got.free()
+			exp.free()
+			scr.free()
+		}
+	}
+	for i in 0 .. n {
+		mut k := u32(0)
+		for p in 0 .. 4 {
+			b := if (mask & (1 << p)) != 0 {
+				u32(((n - 1 - i) + p * 3) % 11)
+			} else {
+				u32(0x5a + p)
+			}
+			k |= b << u32(p * 8)
+		}
+		got[i] = RadixEntryU32{
+			key:   k
+			index: i
+		}
+		exp[i] = got[i]
+	}
+	radix_sort_entries_u32_into(mut got, mut scr)!
+	merge_sort_oracle_u32(mut exp, mut scr)
+	for i in 0 .. n {
+		assert got[i].key == exp[i].key
+		assert got[i].index == exp[i].index
+	}
+}
+
+fn check_radix_mask_u64(mask int) ! {
+	n := 110
+	mut got := []RadixEntryU64{len: n}
+	mut exp := []RadixEntryU64{len: n}
+	mut scr := []RadixEntryU64{len: n}
+	defer {
+		unsafe {
+			got.free()
+			exp.free()
+			scr.free()
+		}
+	}
+	for i in 0 .. n {
+		mut k := u64(0)
+		for p in 0 .. 8 {
+			b := if (mask & (1 << p)) != 0 {
+				u64(((n - 1 - i) + p * 5) % 13)
+			} else {
+				u64(0xa0 + p)
+			}
+			k |= b << u64(p * 8)
+		}
+		got[i] = RadixEntryU64{
+			key:   k
+			index: i
+		}
+		exp[i] = got[i]
+	}
+	radix_sort_entries_u64_into(mut got, mut scr)!
+	merge_sort_oracle_u64(mut exp, mut scr)
+	for i in 0 .. n {
+		assert got[i].key == exp[i].key
+		assert got[i].index == exp[i].index
+	}
+}
+
+fn test_law_radix_sort_all_digit_skip_masks() ! {
+	// Exercise all 16 u32 active-byte masks (0..4 executed passes) and
+	// all 256 u64 active-byte masks (0..8 executed passes) above cutoff.
+	for m in 0 .. 16 {
+		check_radix_mask_u32(m)!
+	}
+	for m in 0 .. 256 {
+		check_radix_mask_u64(m)!
+	}
+}

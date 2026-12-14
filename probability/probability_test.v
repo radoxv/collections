@@ -369,3 +369,212 @@ fn test_cuckoo_insert_remove_and_reverse_log_rollback() ! {
 	cf.destroy()
 	cf.destroy()
 }
+
+fn test_binary_fuse_validation_duplicates_and_retries() ! {
+	seed := hash.HashSeed{
+		k0: 0x1122334455667788
+		k1: 0x99aabbccddeeff00
+	}
+	mut keys := [u64(10), 20, 30, 40]
+	defer {
+		unsafe { keys.free() }
+	}
+
+	// .unset duplicate policy rejected
+	if mut bf := new_binary_fuse8(keys, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 8
+		duplicate_policy:  .unset
+	})
+	{
+		bf.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// max_build_retries <= 0 rejected
+	if mut bf := new_binary_fuse16(keys, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 0
+		duplicate_policy:  .reject
+	})
+	{
+		bf.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_config
+		errors.destroy_error(err)
+	}
+
+	// Zero-value safety
+	mut z8 := BinaryFuse8{}
+	assert !z8.is_valid()
+	assert !z8.maybe_contains(10)
+	assert z8.len() == 0
+	assert z8.byte_len() == 0
+	assert z8.bits_per_key() == 0.0
+	z8.destroy()
+
+	mut z16 := BinaryFuse16{}
+	assert !z16.is_valid()
+	assert !z16.maybe_contains(10)
+	assert z16.len() == 0
+	z16.destroy()
+
+	// Empty input is valid (0 FN, 0 FP)
+	mut empty := []u64{}
+	mut ef8 := new_binary_fuse8(empty, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 8
+		duplicate_policy:  .reject
+	})!
+	defer {
+		ef8.destroy()
+	}
+	assert ef8.is_valid()
+	assert ef8.len() == 0
+	assert !ef8.maybe_contains(0)
+	assert !ef8.maybe_contains(max_u64)
+
+	mut ef16 := new_binary_fuse16(empty, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 8
+		duplicate_policy:  .reject
+	})!
+	defer {
+		ef16.destroy()
+	}
+	assert ef16.is_valid()
+	assert ef16.len() == 0
+	assert !ef16.maybe_contains(42)
+
+	// Duplicate handling: .reject fails closed; .deduplicate succeeds without mutating input
+	mut dup_keys := [u64(50), 10, 50, 20, 10]
+	defer {
+		unsafe { dup_keys.free() }
+	}
+	if mut bad := new_binary_fuse8(dup_keys, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 16
+		duplicate_policy:  .reject
+	})
+	{
+		bad.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_duplicate_key
+		assert errors.category_of(err) == .conflict
+		errors.destroy_error(err)
+	}
+	// Caller slice untouched
+	assert dup_keys[0] == 50 && dup_keys[1] == 10 && dup_keys[2] == 50
+
+	mut dedup8 := new_binary_fuse8(dup_keys, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 16
+		duplicate_policy:  .deduplicate
+	})!
+	defer {
+		dedup8.destroy()
+	}
+	assert dedup8.len() == 3
+	assert dedup8.maybe_contains(10)
+	assert dedup8.maybe_contains(20)
+	assert dedup8.maybe_contains(50)
+
+	mut dedup16 := new_binary_fuse16(dup_keys, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 16
+		duplicate_policy:  .deduplicate
+	})!
+	defer {
+		dedup16.destroy()
+	}
+	assert dedup16.len() == 3
+	assert dedup16.maybe_contains(10)
+	assert dedup16.maybe_contains(20)
+	assert dedup16.maybe_contains(50)
+
+	// Deterministic peeling cycle on attempt 0: max_build_retries=1 -> err_build_failed,
+	// max_build_retries=16 -> succeeds with 0 false negatives.
+	mut cycle_keys := []u64{cap: 12}
+	defer {
+		unsafe { cycle_keys.free() }
+	}
+	for i in 0 .. 12 {
+		cycle_keys << u64(i + 1)
+	}
+	cycle_seed := hash.HashSeed{
+		k0: 5
+		k1: u64(0x123456789abcdef0)
+	}
+	if mut bf_fail := new_binary_fuse8(cycle_keys, BinaryFuseConfig{
+		seed:              cycle_seed
+		max_build_retries: 1
+		duplicate_policy:  .reject
+	})
+	{
+		bf_fail.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_build_failed
+		assert errors.category_of(err) == .limit_exceeded
+		errors.destroy_error(err)
+	}
+	mut bf_retry := new_binary_fuse8(cycle_keys, BinaryFuseConfig{
+		seed:              cycle_seed
+		max_build_retries: 16
+		duplicate_policy:  .reject
+	})!
+	defer {
+		bf_retry.destroy()
+	}
+	assert bf_retry.len() == 12
+	for k in cycle_keys {
+		assert bf_retry.maybe_contains(k)
+	}
+
+	// Idempotent destroy
+	bf_retry.destroy()
+	bf_retry.destroy()
+	assert !bf_retry.is_valid()
+	assert !bf_retry.maybe_contains(1)
+
+	// Determinism: two builds with identical keys & seed yield identical layouts and decisions,
+	// and deduplicate over > 32 keys exercises the internal radix sort path with heavy duplicates.
+	mut many_dups := []u64{cap: 150}
+	defer {
+		unsafe { many_dups.free() }
+	}
+	for i in 0 .. 150 {
+		many_dups << u64((i % 50) * 1009 + 7)
+	}
+	mut det_a := new_binary_fuse8(many_dups, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 32
+		duplicate_policy:  .deduplicate
+	})!
+	defer {
+		det_a.destroy()
+	}
+	mut det_b := new_binary_fuse8(many_dups, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 32
+		duplicate_policy:  .deduplicate
+	})!
+	defer {
+		det_b.destroy()
+	}
+	assert det_a.len() == 50
+	assert det_b.len() == 50
+	assert det_a.capacity() == det_b.capacity()
+	assert det_a.byte_len() == det_b.byte_len()
+	for x in u64(0) .. u64(1000) {
+		assert det_a.maybe_contains(x) == det_b.maybe_contains(x)
+	}
+	for k in many_dups {
+		assert det_a.maybe_contains(k)
+	}
+}

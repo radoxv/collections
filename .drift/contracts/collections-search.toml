@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "collections-search"
-intent = "Verify validated SortedView bounds, Eytzinger and ImplicitBTree smallest-index duplicate parity, zero-value rejection, and collation-explicit PrefixIndex ranges in collections.search."
+intent = "Verify validated SortedView bounds and zero-alloc adaptive galloping intersection, Eytzinger and ImplicitBTree smallest-index duplicate parity, compressed monotone EliasFano access/next_geq/rank parity including empty/zero/max_u64, zero-value rejection, and collation-explicit PrefixIndex ranges in collections.search."
 
 [use]
 profile = "collections-api@1"
@@ -119,6 +119,53 @@ when.samples = [255, 128]
 then.ok = false
 then.error_code = "21105"
 then.category = "invalid_input"
+
+[cases.sorted-view-galloping-intersect-parity]
+at = ["unit"]
+writes = []
+when.operation = "sorted_view_gallop_intersect"
+when.int_limit = 512
+when.samples = [1, 10, 10, 500]
+then.ok = true
+then.error_code = ""
+then.int_output = 3
+then.int_secondary = 10
+then.int_tertiary = 500
+
+[cases.sorted-view-intersect-buffer-too-small-atomic]
+at = ["unit"]
+writes = []
+when.operation = "sorted_view_intersect_small"
+when.int_limit = 512
+when.int_input = 2
+when.samples = [1, 10, 10, 500]
+then.ok = false
+then.error_code = "21107"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.elias-fano-monotone-duplicates-and-max-u64]
+at = ["unit"]
+writes = []
+when.operation = "elias_fano_parity"
+when.samples = [0, 0, 10, 20, 20, 20, 500]
+when.int_input = 20
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.int_output = 3
+then.int_secondary = 20
+then.int_tertiary = 7
+
+[cases.elias-fano-unsorted-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "elias_fano_unsorted"
+when.samples = [10, 5, 20]
+then.ok = false
+then.error_code = "21103"
+then.category = "invalid_input"
+then.bool_output = true
 
 [approval]
 behavior_ref = "dr2b:3d4ba332a6c1"

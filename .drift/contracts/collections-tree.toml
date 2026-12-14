@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "collections-tree"
-intent = "Verify BTree split/merge half-open ranges, range_into buffer discipline, owning BTreeRangeIter invalidation, RadixTree longest prefix, IntervalTree duplicate-endpoint overlap/remove, Heap priority, and zero-value rejection in collections.tree."
+intent = "Verify BTree split/merge half-open ranges, range_into buffer discipline, owning BTreeRangeIter invalidation, RadixTree longest prefix and zero-alloc RadixCursor edge navigation/pruning/invalidation, IntervalTree duplicate-endpoint overlap/remove, Heap priority, and zero-value rejection in collections.tree."
 
 [use]
 profile = "collections-api@1"
@@ -130,6 +130,29 @@ when.int_input = 5
 then.ok = false
 then.error_code = "20508"
 then.category = "not_found"
+
+[cases.radix-cursor-compressed-edge-and-prune]
+at = ["unit"]
+writes = []
+when.operation = "radix_cursor_prune"
+when.text_arg = "/api/v"
+when.text_extra = "/items"
+then.ok = true
+then.error_code = ""
+then.bool_output = false
+then.int_output = 3
+then.int_secondary = 300
+then.int_tertiary = 0
+
+[cases.radix-cursor-invalidated-after-mutation]
+at = ["unit"]
+writes = []
+when.operation = "radix_cursor_invalidated"
+when.text_arg = "/api/v1"
+then.ok = false
+then.error_code = "20507"
+then.category = "conflict"
+then.int_output = 100
 
 [approval]
 behavior_ref = "dr2b:e3db80558a62"

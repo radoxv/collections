@@ -89,18 +89,18 @@ See [`examples/basic/main.v`](examples/basic/main.v) for a full tour across all
 
 | Module | Import | Summary |
 | :--- | :--- | :--- |
-| [Collections](docs/modules/collections.md) | `import collections` | `FixedVec[T]`, `SmallVec[T]` (inline-8 + spill), `Deque[T]`, `FlatMap[K, V]`, `CompareFn[T]` |
+| [Collections](docs/modules/collections.md) | `import collections` | `FixedVec[T]`, `SmallVec[T]` (inline-8 + spill), `Deque[T]`, `FlatMap[K, V]`, `CompareFn[T]`, stable 8-bit LSD `radix_sort_*_into` |
 | [Slots](docs/modules/slots.md) | `import collections.slots` | Generational `Handle`, `SlotMap[T]`, `SparseSet[T]`, `DenseStore[T]` |
 | [Queue](docs/modules/queue.md) | `import collections.queue` | Local `Ring[T]`, concurrent cancelable `Queue[T]`, lock-free `SpscQueue[T]`, `MpscQueue[T]` |
-| [BitSet](docs/modules/bitset.md) | `import collections.bitset` | Fixed `BitSet`, Roaring `Bitmap`, `RankIndex`, `SelectIndex` |
+| [BitSet](docs/modules/bitset.md) | `import collections.bitset` | Fixed `BitSet`, Roaring `Bitmap` (adaptive galloping intersection), `RankIndex`, `SelectIndex` (`select` / `select_zero`) |
 | [Hash](docs/modules/hash.md) | `import collections.hash` | Keyed SipHash-2-4 `HashBuilder`, Swiss-metadata `HashMap[K, V]`, `HashSet[T]`, `RobinHoodMap[K, V]` |
-| [Tree](docs/modules/tree.md) | `import collections.tree` | `BTree[K, V]`, `RadixTree[V]`, `IntervalTree[T]`, binary `Heap[T]` |
+| [Tree](docs/modules/tree.md) | `import collections.tree` | `BTree[K, V]`, `RadixTree[V]` + zero-alloc `RadixCursor[V]`, `IntervalTree[T]`, binary `Heap[T]` |
 | [Cache](docs/modules/cache.md) | `import collections.cache` | Weight-bounded `LruCache[K, V]`, `TinyLfuPolicy`, monotonic TTL `Cache[K, V]` |
 | [Text](docs/modules/text.md) | `import collections.text` | UTF-8 `Rope`, `TextIndex`, bounded `Interner` (`SymbolId`), `GapBuffer` |
-| [Probability](docs/modules/probability.md) | `import collections.probability` | Seeded `Bloom`, `CountMin`, `Hll` (HyperLogLog), `CuckooFilter` |
+| [Probability](docs/modules/probability.md) | `import collections.probability` | Seeded `Bloom`, `CountMin`, `Hll` (HyperLogLog), `CuckooFilter`, static `BinaryFuse8` / `BinaryFuse16` |
 | [Persistent](docs/modules/persistent.md) | `import collections.persistent` | Ref-counted `PersistentMap[K, V]`, `PersistentVector[T]`, `PersistentSet[T]`, `Transient*` builders |
 | [Spatial](docs/modules/spatial.md) | `import collections.spatial` | Checked `morton2`/`morton3`, `SpatialGrid[T]`, `QuadTree[T]`, `Bvh[T]` |
-| [Search](docs/modules/search.md) | `import collections.search` | `SortedView[T]`, `Eytzinger[T]`, `ImplicitBTree[T]`, `PrefixIndex` |
+| [Search](docs/modules/search.md) | `import collections.search` | `SortedView[T]` (adaptive galloping `intersect_into`), `Eytzinger[T]`, `ImplicitBTree[T]`, `PrefixIndex`, `EliasFano` |
 
 ## Documentation
 
@@ -112,8 +112,8 @@ See [`examples/basic/main.v`](examples/basic/main.v) for a full tour across all
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (12 contracts / 120
-cases, all owner-approved). Install `radoxv/base` and `radoxv/memory` in
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (12 contracts / 131
+cases). Install `radoxv/base` and `radoxv/memory` in
 `~/.vmodules` or as sibling checkouts.
 
 ```sh

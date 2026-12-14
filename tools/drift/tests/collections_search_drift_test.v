@@ -188,6 +188,140 @@ fn run_search_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'sorted_view_gallop_intersect' {
+			l_len := int(ctx.when_int(case_id, 'int_limit')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			small_vals := decode_int_samples(samples_any)!
+			mut large_vals := []int{cap: l_len}
+			for i in 0 .. l_len {
+				large_vals << i * 2
+			}
+			large_vals[5] = 10
+			large_vals[6] = 10
+			mut dst := []int{len: small_vals.len, init: 77}
+			defer {
+				unsafe {
+					small_vals.free()
+					large_vals.free()
+					dst.free()
+				}
+			}
+			sv_s := search.new_sorted_view[int](small_vals, collections.compare_int)!
+			sv_l := search.new_sorted_view[int](large_vals, collections.compare_int)!
+			cnt := sv_s.intersect_into(sv_l, mut dst)!
+			int_out = i64(cnt)
+			if cnt >= 3 {
+				int_sec = i64(dst[1])
+				int_ter = i64(dst[2])
+			}
+		}
+		'sorted_view_intersect_small' {
+			l_len := int(ctx.when_int(case_id, 'int_limit')!)
+			dst_len := int(ctx.when_int(case_id, 'int_input')!)
+			samples_any := ctx.when_any(case_id, 'samples')!
+			small_vals := decode_int_samples(samples_any)!
+			mut large_vals := []int{cap: l_len}
+			for i in 0 .. l_len {
+				large_vals << i * 2
+			}
+			large_vals[5] = 10
+			large_vals[6] = 10
+			mut dst := []int{len: dst_len, init: 91}
+			defer {
+				unsafe {
+					small_vals.free()
+					large_vals.free()
+					dst.free()
+				}
+			}
+			sv_s := search.new_sorted_view[int](small_vals, collections.compare_int)!
+			sv_l := search.new_sorted_view[int](large_vals, collections.compare_int)!
+			if _ := sv_s.intersect_into(sv_l, mut dst) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut intact := true
+			for v in dst {
+				if v != 91 {
+					intact = false
+				}
+			}
+			bool_out = intact
+		}
+		'elias_fano_parity' {
+			samples_any := ctx.when_any(case_id, 'samples')!
+			raw_vals := decode_int_samples(samples_any)!
+			query := u64(ctx.when_int(case_id, 'int_input')!)
+			mut vals := []u64{cap: raw_vals.len}
+			for v in raw_vals {
+				vals << u64(v)
+			}
+			mut ext := [u64(0), max_u64]
+			defer {
+				unsafe {
+					raw_vals.free()
+					vals.free()
+					ext.free()
+				}
+			}
+			mut ef := search.new_elias_fano(vals)!
+			defer {
+				ef.destroy()
+			}
+			mut ef_ext := search.new_elias_fano(ext)!
+			defer {
+				ef_ext.destroy()
+			}
+			mut all_eq := ef_ext.at(0)! == 0 && ef_ext.at(1)! == max_u64
+				&& ef_ext.lower_bound(max_u64) == 1
+			for i, w in vals {
+				if ef.at(i)! != w {
+					all_eq = false
+				}
+			}
+			m := ef.next_geq(query) or {
+				search.EliasFanoMatch{
+					index: -1
+					value: 0
+				}
+			}
+			bool_out = all_eq
+			int_out = i64(m.index)
+			int_sec = i64(m.value)
+			int_ter = i64(ef.len())
+		}
+		'elias_fano_unsorted' {
+			samples_any := ctx.when_any(case_id, 'samples')!
+			raw_vals := decode_int_samples(samples_any)!
+			mut vals := []u64{cap: raw_vals.len}
+			for v in raw_vals {
+				vals << u64(v)
+			}
+			defer {
+				unsafe {
+					raw_vals.free()
+					vals.free()
+				}
+			}
+			if mut ef := search.new_elias_fano(vals) {
+				ef.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut zef := search.EliasFano{}
+			if _ := zef.at(0) {
+			} else {
+				bool_out = errors.code_of(err) == search.err_uninitialized
+				errors.destroy_error(err)
+			}
+			zef.destroy()
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -229,6 +363,10 @@ fn test_collections_search_contract() ! {
 		'prefix-index-byte-lex-range',
 		'prefix-index-ascii-ci-range',
 		'prefix-index-invalid-utf8-rejected',
+		'sorted-view-galloping-intersect-parity',
+		'sorted-view-intersect-buffer-too-small-atomic',
+		'elias-fano-monotone-duplicates-and-max-u64',
+		'elias-fano-unsorted-and-zero-value-rejected',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'collections-search'

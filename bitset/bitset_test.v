@@ -389,4 +389,110 @@ fn test_rank_and_select_index_independence() ! {
 	assert sel.select(2)? == 129
 	assert sel.select(3) == none
 	assert sel.select(-1) == none
+	assert sel.total_zeros() == 127
+	assert sel.select_zero(0)? == 0
+	assert sel.select_zero(1)? == 1
+	assert sel.select_zero(2)? == 3
+	assert sel.select_zero(126)? == 128
+	assert sel.select_zero(127) == none
+	assert sel.select_zero(-1) == none
+}
+
+fn bm_add_ignore(mut bm Bitmap, id u32) ! {
+	_ = bm.add(id)!
+}
+
+fn test_bitmap_galloping_intersection_boundaries() ! {
+	mut small := new_bitmap(BitmapConfig{ max_containers: 64 })!
+	defer {
+		small.destroy()
+	}
+	mut large := new_bitmap(BitmapConfig{ max_containers: 512 })!
+	defer {
+		large.destroy()
+	}
+	// Populate large array container (card = 4096) including extremes 0 and 65535.
+	for i in 0 .. 4095 {
+		bm_add_ignore(mut large, u32(i * 16))!
+	}
+	bm_add_ignore(mut large, u32(65535))!
+	// Also populate 128 extra high containers to exercise container-key galloping.
+	for c in 1 .. 129 {
+		bm_add_ignore(mut large, (u32(c) << 16) | u32(7))!
+	}
+	assert large.is_canonical()
+
+	// Small has 4 elements in container 0 (ratio = 1024 >> gallop_ratio_threshold)
+	// plus 1 element in container 128.
+	bm_add_ignore(mut small, u32(0))!
+	bm_add_ignore(mut small, u32(16 * 100))!
+	bm_add_ignore(mut small, u32(16 * 100 + 1))! // absent in large
+	bm_add_ignore(mut small, u32(65535))!
+	bm_add_ignore(mut small, (u32(128) << 16) | u32(7))!
+	assert small.is_canonical()
+
+	mut ab := small.intersection(&large)!
+	defer {
+		ab.destroy()
+	}
+	mut ba := large.intersection(&small)!
+	defer {
+		ba.destroy()
+	}
+	assert ab.is_canonical()
+	assert ba.is_canonical()
+	assert ab.equals(&ba)
+	assert ab.cardinality() == 4
+	assert ab.contains(0)
+	assert ab.contains(1600)
+	assert !ab.contains(1601)
+	assert ab.contains(65535)
+	assert ab.contains((u32(128) << 16) | u32(7))
+
+	// Disjoint skewed intersection yields canonical empty bitmap (0 residual containers).
+	mut disj := new_bitmap(BitmapConfig{ max_containers: 8 })!
+	defer {
+		disj.destroy()
+	}
+	bm_add_ignore(mut disj, u32(1))!
+	bm_add_ignore(mut disj, u32(3))!
+	mut empty_inter := disj.intersection(&large)!
+	defer {
+		empty_inter.destroy()
+	}
+	assert empty_inter.is_canonical()
+	assert empty_inter.cardinality() == 0
+	assert empty_inter.container_count() == 0
+}
+
+fn test_select_index_select_zero_extremes() ! {
+	// All ones -> 0 zeros
+	mut all1 := new_bit_set(64)!
+	defer {
+		all1.destroy()
+	}
+	for i in 0 .. 64 {
+		all1.set(i)!
+	}
+	mut s1 := new_select_index(&all1)!
+	defer {
+		s1.destroy()
+	}
+	assert s1.total_zeros() == 0
+	assert s1.select_zero(0) == none
+
+	// All zeros non-word-aligned -> exact 0..18
+	mut all0 := new_bit_set(19)!
+	defer {
+		all0.destroy()
+	}
+	mut s0 := new_select_index(&all0)!
+	defer {
+		s0.destroy()
+	}
+	assert s0.total_zeros() == 19
+	for k in 0 .. 19 {
+		assert s0.select_zero(k)? == k
+	}
+	assert s0.select_zero(19) == none
 }

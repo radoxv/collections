@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "collections-probability"
-intent = "Verify Bloom zero false negatives and merge compatibility, CountMin overestimate bound and u64 saturation, HyperLogLog empty zero, non-identical merge, and envelope, CuckooFilter exact reverse-log rollback and remove, and zero-value rejection in collections.probability."
+intent = "Verify Bloom zero false negatives and merge compatibility, CountMin overestimate bound and u64 saturation, HyperLogLog empty zero, non-identical merge, and envelope, CuckooFilter exact reverse-log rollback and remove, static BinaryFuse8/BinaryFuse16 zero false negatives, duplicate policy, and bounded retry failure, and zero-value rejection in collections.probability."
 
 [use]
 profile = "collections-api@1"
@@ -124,6 +124,39 @@ then.error_code = ""
 then.bool_output = false
 then.bool_secondary = true
 then.int_output = 4
+
+[cases.binary-fuse-zero-fn-and-deduplicate]
+at = ["unit"]
+writes = []
+when.operation = "binary_fuse_dedup"
+when.samples = [50, 10, 50, 20, 10, 30]
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+then.int_output = 4
+
+[cases.binary-fuse-duplicate-rejected]
+at = ["unit"]
+writes = []
+when.operation = "binary_fuse_dup_reject"
+when.samples = [50, 10, 50, 20]
+then.ok = false
+then.error_code = "20806"
+then.category = "conflict"
+
+[cases.binary-fuse-retry-exhaustion-and-recovery]
+at = ["unit"]
+writes = []
+when.operation = "binary_fuse_retry_exhaust"
+when.int_input = 12
+when.int_arg = 5
+when.int_limit = 16
+then.ok = false
+then.error_code = "20805"
+then.category = "limit_exceeded"
+then.bool_output = true
+then.int_output = 12
 
 [approval]
 behavior_ref = "dr2b:af816d6e3e53"
