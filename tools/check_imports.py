@@ -28,7 +28,7 @@ ALLOWED_RUNTIME_IMPORTS = {
     'collections.probability': {'collections.bitset', 'collections.hash', 'memory', 'base.errors', 'math', 'math.bits'},
     'collections.persistent': {'collections.hash', 'memory', 'base.errors', 'sync.stdatomic'},
     'collections.spatial': {'memory', 'base.errors', 'math'},
-    'collections.search': {'collections', 'collections.text', 'memory', 'base.errors'},
+    'collections.search': {'collections', 'collections.text', 'collections.bitset', 'memory', 'base.errors', 'math.bits'},
 }
 
 ALLOWED_ENTRYPOINT_IMPORTS = {

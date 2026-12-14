@@ -22,11 +22,17 @@ External runtime dependencies: `memory`, `base.errors`, `base.resources`.
 
 ## Public Types & API
 
-### Shared Total-Order Comparators
-- `pub const version = '0.1.1'` (matches `v.mod`)
+### Shared Total-Order Comparators & Stable LSD Radix Sort
+- `pub const version = '0.2.0'` (matches `v.mod`)
 - `pub const small_vec_inline_cap = 8`
+- `pub const radix_sort_insertion_cutoff = 96`
 - `pub type CompareFn[T] = fn (T, T) int` — returns `< 0` if `a < b`, `0` if `a == b`, `> 0` if `a > b`. Must define a strict weak / total order.
 - Built-in total comparators (0 allocations): `compare_int`, `compare_i64`, `compare_u64`, `compare_u32`, `compare_string`.
+- `pub struct RadixEntryU32 { pub: key u32; index int }`, `pub struct RadixEntryU64 { pub: key u64; index int }`
+- `pub fn radix_sort_u32_into(mut data []u32, mut scratch []u32) !` — O(n) stable 8-bit LSD radix sort (0 heap allocations); sorts `data` in place using caller-provided `scratch` (`scratch[0..data.len]` is unspecified after a successful call); switches to stable insertion sort for `n <= radix_sort_insertion_cutoff`; skips constant byte digits and copies `scratch` back into `data` whenever the executed pass count is odd. Fails atomically with `err_buffer_too_small` if `scratch.len < data.len`, or `err_invalid_config` if `data` and `scratch` overlap (leaving both `data` and `scratch` untouched).
+- `pub fn radix_sort_u64_into(mut data []u64, mut scratch []u64) !` — same contract for `u64` (up to 8 passes).
+- `pub fn radix_sort_entries_u32_into(mut data []RadixEntryU32, mut scratch []RadixEntryU32) !` — stable key+index sort preserving relative order of equal keys.
+- `pub fn radix_sort_entries_u64_into(mut data []RadixEntryU64, mut scratch []RadixEntryU64) !` — stable key+index sort preserving relative order of equal keys.
 
 ### `FixedVec[T]`
 Contiguous fixed-capacity vector backed by a single `memory.Buffer[T]`. **Zero

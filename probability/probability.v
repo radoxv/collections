@@ -17,6 +17,8 @@ pub const err_invalid_config = 20801
 pub const err_uninitialized = 20802
 pub const err_incompatible_params = 20803
 pub const err_overflow = 20804
+pub const err_build_failed = 20805
+pub const err_duplicate_key = 20806
 
 fn translate_overflow_err(err IError) IError {
 	errors.destroy_error(err)
@@ -786,4 +788,623 @@ pub fn (mut cf CuckooFilter) destroy() {
 	cf.max_kicks = 0
 	cf.count = 0
 	cf.initialized = false
+}
+
+// ============================================================================
+// Binary Fuse Static Filters (3-wise, 8-bit & 16-bit Fingerprints)
+// ============================================================================
+
+// DuplicatePolicy selects how duplicate input keys are handled when building
+// a static Binary Fuse filter. Zero value .unset fails closed with err_invalid_config.
+pub enum DuplicatePolicy {
+	unset
+	reject
+	deduplicate
+}
+
+// BinaryFuseConfig configures deterministic static BinaryFuse8 / BinaryFuse16 builds.
+pub struct BinaryFuseConfig {
+pub:
+	seed              hash.HashSeed
+	max_build_retries int
+	duplicate_policy  DuplicatePolicy
+}
+
+// BinaryFuse8 is an immutable static 3-wise Binary Fuse filter storing 8-bit
+// fingerprints (~9 bits/key at scale, ~2^-8 false positive rate, 0 false negatives).
+// Single owner; call destroy() idempotently under -gc none.
+pub struct BinaryFuse8 {
+mut:
+	internal_seed        u64
+	segment_length       u32
+	segment_length_mask  u32
+	segment_count        u32
+	segment_count_length u32
+	array_length         int
+	count                int
+	fingerprints         &u8 = unsafe { nil }
+	initialized          bool
+}
+
+// BinaryFuse16 is an immutable static 3-wise Binary Fuse filter storing 16-bit
+// fingerprints (~18 bits/key at scale, ~2^-16 false positive rate, 0 false negatives).
+// Single owner; call destroy() idempotently under -gc none.
+pub struct BinaryFuse16 {
+mut:
+	internal_seed        u64
+	segment_length       u32
+	segment_length_mask  u32
+	segment_count        u32
+	segment_count_length u32
+	array_length         int
+	count                int
+	fingerprints         &u16 = unsafe { nil }
+	initialized          bool
+}
+
+struct BinaryFuseLayout {
+	segment_length       u32
+	segment_length_mask  u32
+	segment_count        u32
+	segment_count_length u32
+	array_length         int
+}
+
+const max_binary_fuse_array_len = 1 << 29
+const binary_fuse_insertion_cutoff = 32
+
+fn binary_fuse_murmur64(h_in u64) u64 {
+	mut h := h_in
+	h ^= h >> 33
+	h *= u64(0xff51afd7ed558ccd)
+	h ^= h >> 33
+	h *= u64(0xc4ceb9fe1a85ec53)
+	h ^= h >> 33
+	return h
+}
+
+fn binary_fuse_mix_split(key u64, seed u64) u64 {
+	return binary_fuse_murmur64(key + seed)
+}
+
+fn binary_fuse_fingerprint(h u64) u64 {
+	return h ^ (h >> 32)
+}
+
+fn binary_fuse_attempt_seed(seed hash.HashSeed, attempt int) u64 {
+	builder := hash.new_hash_builder(seed)
+	return builder.hash_u64(u64(attempt) ^ u64(0x9e3779b97f4a7c15))
+}
+
+fn binary_fuse_locations(h u64, seg_len u32, seg_mask u32, seg_cnt_len u32) (u32, u32, u32) {
+	hi, _ := bits.mul_64(h, u64(seg_cnt_len))
+	h0 := u32(hi)
+	mut h1 := h0 + seg_len
+	mut h2 := h1 + seg_len
+	h1 ^= u32((h >> 18) & u64(seg_mask))
+	h2 ^= u32(h & u64(seg_mask))
+	return h0, h1, h2
+}
+
+fn binary_fuse_compute_layout(size int) !BinaryFuseLayout {
+	if size <= 0 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'binary fuse size must be positive')
+	}
+	mut exp_val := 2
+	if size > 1 {
+		raw_exp := math.floor(math.log(f64(size)) / math.log(3.33) + 2.25)
+		if math.is_nan(raw_exp) || math.is_inf(raw_exp, 0) {
+			return errors.new_literal(err_overflow, .invalid_input, 'binary fuse segment length overflow')
+		}
+		if raw_exp >= 18.0 {
+			exp_val = 18
+		} else if raw_exp > 2.0 {
+			exp_val = int(raw_exp)
+		}
+	}
+	seg_len := u32(1) << u32(exp_val)
+	seg_mask := seg_len - 1
+
+	n_f := if size < 2 { 2.0 } else { f64(size) }
+	ratio := math.log(1000000.0) / math.log(n_f)
+	factor := 0.875 + 0.25 * (if ratio > 1.0 { ratio } else { 1.0 })
+	cap_f := math.round(f64(size) * factor)
+	if math.is_nan(cap_f) || math.is_inf(cap_f, 0) || cap_f < 0.0
+		|| cap_f > f64(max_binary_fuse_array_len) {
+		return errors.new_literal(err_overflow, .invalid_input, 'binary fuse capacity overflow')
+	}
+	cap_u64 := u64(cap_f)
+	seg_len_u64 := u64(seg_len)
+	mut total_segs := (cap_u64 + seg_len_u64 - 1) / seg_len_u64
+	if total_segs < 3 {
+		total_segs = 3
+	}
+	seg_cnt_u64 := total_segs - 2
+	arr_len_u64 := memory.checked_mul_u64(total_segs, seg_len_u64) or {
+		return translate_overflow_err(err)
+	}
+	seg_cnt_len_u64 := memory.checked_mul_u64(seg_cnt_u64, seg_len_u64) or {
+		return translate_overflow_err(err)
+	}
+	if arr_len_u64 > u64(max_binary_fuse_array_len) || arr_len_u64 > u64(max_int)
+		|| seg_cnt_u64 > u64(max_u32) || seg_cnt_len_u64 > u64(max_u32) {
+		return errors.new_literal(err_overflow, .invalid_input, 'binary fuse array length overflow')
+	}
+	return BinaryFuseLayout{
+		segment_length:       seg_len
+		segment_length_mask:  seg_mask
+		segment_count:        u32(seg_cnt_u64)
+		segment_count_length: u32(seg_cnt_len_u64)
+		array_length:         int(arr_len_u64)
+	}
+}
+
+fn binary_fuse_sort_raw_u64(data &u64, scratch &u64, n int) {
+	if n <= 1 {
+		return
+	}
+	if n <= binary_fuse_insertion_cutoff {
+		for i := 1; i < n; i++ {
+			key := unsafe { data[i] }
+			mut j := i - 1
+			for j >= 0 && unsafe { data[j] } > key {
+				unsafe {
+					data[j + 1] = data[j]
+				}
+				j--
+			}
+			unsafe {
+				data[j + 1] = key
+			}
+		}
+		return
+	}
+	mut hist := [2048]int{}
+	for i := 0; i < n; i++ {
+		v := unsafe { data[i] }
+		hist[int(v & u64(0xff))]++
+		hist[256 + int((v >> 8) & u64(0xff))]++
+		hist[512 + int((v >> 16) & u64(0xff))]++
+		hist[768 + int((v >> 24) & u64(0xff))]++
+		hist[1024 + int((v >> 32) & u64(0xff))]++
+		hist[1280 + int((v >> 40) & u64(0xff))]++
+		hist[1536 + int((v >> 48) & u64(0xff))]++
+		hist[1792 + int((v >> 56) & u64(0xff))]++
+	}
+	first := unsafe { data[0] }
+	mut passes_done := 0
+	for p in 0 .. 8 {
+		base := p * 256
+		shift := u64(p * 8)
+		first_digit := int((first >> shift) & u64(0xff))
+		if hist[base + first_digit] == n {
+			continue
+		}
+		mut sum := 0
+		for b in 0 .. 256 {
+			c := hist[base + b]
+			hist[base + b] = sum
+			sum += c
+		}
+		if (passes_done & 1) == 0 {
+			for i := 0; i < n; i++ {
+				v := unsafe { data[i] }
+				d := base + int((v >> shift) & u64(0xff))
+				pos := hist[d]
+				unsafe {
+					scratch[pos] = v
+				}
+				hist[d] = pos + 1
+			}
+		} else {
+			for i := 0; i < n; i++ {
+				v := unsafe { scratch[i] }
+				d := base + int((v >> shift) & u64(0xff))
+				pos := hist[d]
+				unsafe {
+					data[pos] = v
+				}
+				hist[d] = pos + 1
+			}
+		}
+		passes_done++
+	}
+	if (passes_done & 1) == 1 {
+		for i := 0; i < n; i++ {
+			unsafe {
+				data[i] = scratch[i]
+			}
+		}
+	}
+}
+
+fn binary_fuse_prepare_keys(keys []u64, policy DuplicatePolicy) !(&u64, int) {
+	n := keys.len
+	sorted := alloc_zeroed[u64](n)!
+	mut scratch := alloc_zeroed[u64](n) or {
+		unsafe { free(sorted) }
+		return err
+	}
+	defer {
+		if scratch != unsafe { nil } {
+			unsafe { free(scratch) }
+		}
+	}
+	for i := 0; i < n; i++ {
+		unsafe {
+			sorted[i] = keys[i]
+		}
+	}
+	binary_fuse_sort_raw_u64(sorted, scratch, n)
+	unsafe { free(scratch) }
+	scratch = unsafe { nil }
+
+	if policy == .reject {
+		for i := 1; i < n; i++ {
+			if unsafe { sorted[i] == sorted[i - 1] } {
+				unsafe { free(sorted) }
+				return errors.new_literal(err_duplicate_key, .conflict, 'duplicate key in binary fuse input')
+			}
+		}
+		return sorted, n
+	}
+	mut unique_len := 1
+	for i := 1; i < n; i++ {
+		v := unsafe { sorted[i] }
+		if unsafe { v != sorted[unique_len - 1] } {
+			unsafe {
+				sorted[unique_len] = v
+			}
+			unique_len++
+		}
+	}
+	return sorted, unique_len
+}
+
+fn binary_fuse_peel(unique_keys &u64, size int, layout BinaryFuseLayout, cfg BinaryFuseConfig, reverse_order &u64, reverse_h &u8) !u64 {
+	arr_len := layout.array_length
+	t2count := alloc_zeroed[u32](arr_len)!
+	defer {
+		unsafe { free(t2count) }
+	}
+	t2hash := alloc_zeroed[u64](arr_len)!
+	defer {
+		unsafe { free(t2hash) }
+	}
+	alone := alloc_zeroed[u32](arr_len)!
+	defer {
+		unsafe { free(alone) }
+	}
+
+	seg_len := layout.segment_length
+	seg_mask := layout.segment_length_mask
+	seg_cnt_len := layout.segment_count_length
+
+	for attempt in 0 .. cfg.max_build_retries {
+		attempt_seed := binary_fuse_attempt_seed(cfg.seed, attempt)
+		if attempt > 0 {
+			for i := 0; i < arr_len; i++ {
+				unsafe {
+					t2count[i] = 0
+					t2hash[i] = 0
+				}
+			}
+		}
+		for i := 0; i < size; i++ {
+			k := unsafe { unique_keys[i] }
+			h := binary_fuse_mix_split(k, attempt_seed)
+			h0, h1, h2 := binary_fuse_locations(h, seg_len, seg_mask, seg_cnt_len)
+			unsafe {
+				t2count[h0]++
+				t2hash[h0] ^= h
+				t2count[h1]++
+				t2hash[h1] ^= h
+				t2count[h2]++
+				t2hash[h2] ^= h
+			}
+		}
+		mut alone_len := 0
+		for v := 0; v < arr_len; v++ {
+			if unsafe { t2count[v] } == 1 {
+				unsafe {
+					alone[alone_len] = u32(v)
+				}
+				alone_len++
+			}
+		}
+		mut stack_size := 0
+		for alone_len > 0 {
+			alone_len--
+			v := unsafe { alone[alone_len] }
+			if unsafe { t2count[v] } != 1 {
+				continue
+			}
+			h := unsafe { t2hash[v] }
+			h0, h1, h2 := binary_fuse_locations(h, seg_len, seg_mask, seg_cnt_len)
+			found := if v == h0 {
+				u8(0)
+			} else if v == h1 {
+				u8(1)
+			} else {
+				u8(2)
+			}
+			unsafe {
+				reverse_order[stack_size] = h
+				reverse_h[stack_size] = found
+			}
+			stack_size++
+			unsafe {
+				t2count[h0]--
+				t2hash[h0] ^= h
+				if t2count[h0] == 1 && alone_len < arr_len {
+					alone[alone_len] = h0
+					alone_len++
+				}
+				t2count[h1]--
+				t2hash[h1] ^= h
+				if t2count[h1] == 1 && alone_len < arr_len {
+					alone[alone_len] = h1
+					alone_len++
+				}
+				t2count[h2]--
+				t2hash[h2] ^= h
+				if t2count[h2] == 1 && alone_len < arr_len {
+					alone[alone_len] = h2
+					alone_len++
+				}
+			}
+		}
+		if stack_size == size {
+			return attempt_seed
+		}
+	}
+	return errors.new_literal(err_build_failed, .limit_exceeded, 'binary fuse peeling exhausted max_build_retries')
+}
+
+// new_binary_fuse8 deterministically builds an immutable 8-bit Binary Fuse filter
+// over keys using cfg.seed, bounded retries, and explicit duplicate handling.
+// Does not mutate keys. Fails closed on .unset policy, non-positive retries,
+// duplicates (under .reject), overflow, or retry exhaustion (err_build_failed).
+pub fn new_binary_fuse8(keys []u64, cfg BinaryFuseConfig) !BinaryFuse8 {
+	if cfg.duplicate_policy == .unset || cfg.max_build_retries < 1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid binary fuse configuration')
+	}
+	if keys.len == 0 {
+		return BinaryFuse8{
+			initialized: true
+		}
+	}
+	if keys.len > max_binary_fuse_array_len {
+		return errors.new_literal(err_overflow, .invalid_input, 'binary fuse input exceeds maximum supported key count')
+	}
+	unique_keys, size := binary_fuse_prepare_keys(keys, cfg.duplicate_policy)!
+	defer {
+		unsafe { free(unique_keys) }
+	}
+	layout := binary_fuse_compute_layout(size)!
+	reverse_order := alloc_zeroed[u64](size)!
+	defer {
+		unsafe { free(reverse_order) }
+	}
+	reverse_h := alloc_zeroed[u8](size)!
+	defer {
+		unsafe { free(reverse_h) }
+	}
+	winning_seed := binary_fuse_peel(unique_keys, size, layout, cfg, reverse_order, reverse_h)!
+	fps := alloc_zeroed[u8](layout.array_length)!
+	seg_len := layout.segment_length
+	seg_mask := layout.segment_length_mask
+	seg_cnt_len := layout.segment_count_length
+	for i := size - 1; i >= 0; i-- {
+		h := unsafe { reverse_order[i] }
+		found := unsafe { reverse_h[i] }
+		h0, h1, h2 := binary_fuse_locations(h, seg_len, seg_mask, seg_cnt_len)
+		fp := u8(binary_fuse_fingerprint(h))
+		unsafe {
+			if found == 0 {
+				fps[h0] = fp ^ fps[h1] ^ fps[h2]
+			} else if found == 1 {
+				fps[h1] = fp ^ fps[h0] ^ fps[h2]
+			} else {
+				fps[h2] = fp ^ fps[h0] ^ fps[h1]
+			}
+		}
+	}
+	return BinaryFuse8{
+		internal_seed:        winning_seed
+		segment_length:       layout.segment_length
+		segment_length_mask:  layout.segment_length_mask
+		segment_count:        layout.segment_count
+		segment_count_length: layout.segment_count_length
+		array_length:         layout.array_length
+		count:                size
+		fingerprints:         fps
+		initialized:          true
+	}
+}
+
+// is_valid reports whether bf is initialized and not destroyed.
+pub fn (bf &BinaryFuse8) is_valid() bool {
+	if !bf.initialized {
+		return false
+	}
+	if bf.count == 0 {
+		return true
+	}
+	return bf.fingerprints != unsafe { nil } && bf.array_length > 0 && bf.segment_length > 0
+}
+
+// maybe_contains reports whether key may be in bf (0 false negatives guaranteed).
+pub fn (bf &BinaryFuse8) maybe_contains(key u64) bool {
+	if !bf.is_valid() || bf.count == 0 {
+		return false
+	}
+	h := binary_fuse_mix_split(key, bf.internal_seed)
+	h0, h1, h2 := binary_fuse_locations(h, bf.segment_length, bf.segment_length_mask,
+		bf.segment_count_length)
+	fp := u8(binary_fuse_fingerprint(h))
+	return fp == unsafe { bf.fingerprints[h0] ^ bf.fingerprints[h1] ^ bf.fingerprints[h2] }
+}
+
+// len returns the number of unique keys encoded in bf.
+pub fn (bf &BinaryFuse8) len() int {
+	return if bf.is_valid() { bf.count } else { 0 }
+}
+
+// capacity returns the number of 8-bit fingerprint slots stored in bf.
+pub fn (bf &BinaryFuse8) capacity() int {
+	return if bf.is_valid() { bf.array_length } else { 0 }
+}
+
+// byte_len returns the backing fingerprint array size in bytes.
+pub fn (bf &BinaryFuse8) byte_len() int {
+	return if bf.is_valid() { bf.array_length } else { 0 }
+}
+
+// bits_per_key returns backing fingerprint bits per encoded key (0.0 when empty/uninitialized).
+pub fn (bf &BinaryFuse8) bits_per_key() f64 {
+	if !bf.is_valid() || bf.count == 0 {
+		return 0.0
+	}
+	return f64(bf.array_length) * 8.0 / f64(bf.count)
+}
+
+// destroy frees backing storage idempotently.
+pub fn (mut bf BinaryFuse8) destroy() {
+	if bf.fingerprints != unsafe { nil } {
+		unsafe { free(bf.fingerprints) }
+		bf.fingerprints = unsafe { nil }
+	}
+	bf.internal_seed = 0
+	bf.segment_length = 0
+	bf.segment_length_mask = 0
+	bf.segment_count = 0
+	bf.segment_count_length = 0
+	bf.array_length = 0
+	bf.count = 0
+	bf.initialized = false
+}
+
+// new_binary_fuse16 deterministically builds an immutable 16-bit Binary Fuse filter
+// over keys using cfg.seed, bounded retries, and explicit duplicate handling.
+// Does not mutate keys. Fails closed on .unset policy, non-positive retries,
+// duplicates (under .reject), overflow, or retry exhaustion (err_build_failed).
+pub fn new_binary_fuse16(keys []u64, cfg BinaryFuseConfig) !BinaryFuse16 {
+	if cfg.duplicate_policy == .unset || cfg.max_build_retries < 1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid binary fuse configuration')
+	}
+	if keys.len == 0 {
+		return BinaryFuse16{
+			initialized: true
+		}
+	}
+	if keys.len > max_binary_fuse_array_len {
+		return errors.new_literal(err_overflow, .invalid_input, 'binary fuse input exceeds maximum supported key count')
+	}
+	unique_keys, size := binary_fuse_prepare_keys(keys, cfg.duplicate_policy)!
+	defer {
+		unsafe { free(unique_keys) }
+	}
+	layout := binary_fuse_compute_layout(size)!
+	reverse_order := alloc_zeroed[u64](size)!
+	defer {
+		unsafe { free(reverse_order) }
+	}
+	reverse_h := alloc_zeroed[u8](size)!
+	defer {
+		unsafe { free(reverse_h) }
+	}
+	winning_seed := binary_fuse_peel(unique_keys, size, layout, cfg, reverse_order, reverse_h)!
+	fps := alloc_zeroed[u16](layout.array_length)!
+	seg_len := layout.segment_length
+	seg_mask := layout.segment_length_mask
+	seg_cnt_len := layout.segment_count_length
+	for i := size - 1; i >= 0; i-- {
+		h := unsafe { reverse_order[i] }
+		found := unsafe { reverse_h[i] }
+		h0, h1, h2 := binary_fuse_locations(h, seg_len, seg_mask, seg_cnt_len)
+		fp := u16(binary_fuse_fingerprint(h))
+		unsafe {
+			if found == 0 {
+				fps[h0] = fp ^ fps[h1] ^ fps[h2]
+			} else if found == 1 {
+				fps[h1] = fp ^ fps[h0] ^ fps[h2]
+			} else {
+				fps[h2] = fp ^ fps[h0] ^ fps[h1]
+			}
+		}
+	}
+	return BinaryFuse16{
+		internal_seed:        winning_seed
+		segment_length:       layout.segment_length
+		segment_length_mask:  layout.segment_length_mask
+		segment_count:        layout.segment_count
+		segment_count_length: layout.segment_count_length
+		array_length:         layout.array_length
+		count:                size
+		fingerprints:         fps
+		initialized:          true
+	}
+}
+
+// is_valid reports whether bf is initialized and not destroyed.
+pub fn (bf &BinaryFuse16) is_valid() bool {
+	if !bf.initialized {
+		return false
+	}
+	if bf.count == 0 {
+		return true
+	}
+	return bf.fingerprints != unsafe { nil } && bf.array_length > 0 && bf.segment_length > 0
+}
+
+// maybe_contains reports whether key may be in bf (0 false negatives guaranteed).
+pub fn (bf &BinaryFuse16) maybe_contains(key u64) bool {
+	if !bf.is_valid() || bf.count == 0 {
+		return false
+	}
+	h := binary_fuse_mix_split(key, bf.internal_seed)
+	h0, h1, h2 := binary_fuse_locations(h, bf.segment_length, bf.segment_length_mask,
+		bf.segment_count_length)
+	fp := u16(binary_fuse_fingerprint(h))
+	return fp == unsafe { bf.fingerprints[h0] ^ bf.fingerprints[h1] ^ bf.fingerprints[h2] }
+}
+
+// len returns the number of unique keys encoded in bf.
+pub fn (bf &BinaryFuse16) len() int {
+	return if bf.is_valid() { bf.count } else { 0 }
+}
+
+// capacity returns the number of 16-bit fingerprint slots stored in bf.
+pub fn (bf &BinaryFuse16) capacity() int {
+	return if bf.is_valid() { bf.array_length } else { 0 }
+}
+
+// byte_len returns the backing fingerprint array size in bytes.
+pub fn (bf &BinaryFuse16) byte_len() int {
+	return if bf.is_valid() { bf.array_length * 2 } else { 0 }
+}
+
+// bits_per_key returns backing fingerprint bits per encoded key (0.0 when empty/uninitialized).
+pub fn (bf &BinaryFuse16) bits_per_key() f64 {
+	if !bf.is_valid() || bf.count == 0 {
+		return 0.0
+	}
+	return f64(bf.array_length) * 16.0 / f64(bf.count)
+}
+
+// destroy frees backing storage idempotently.
+pub fn (mut bf BinaryFuse16) destroy() {
+	if bf.fingerprints != unsafe { nil } {
+		unsafe { free(bf.fingerprints) }
+		bf.fingerprints = unsafe { nil }
+	}
+	bf.internal_seed = 0
+	bf.segment_length = 0
+	bf.segment_length_mask = 0
+	bf.segment_count = 0
+	bf.segment_count_length = 0
+	bf.array_length = 0
+	bf.count = 0
+	bf.initialized = false
 }

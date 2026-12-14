@@ -382,6 +382,105 @@ fn run_probability_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			}
 			bool_sec = identical
 		}
+		'binary_fuse_dedup' {
+			samples := decode_u64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { samples.free() }
+			}
+			mut f8 := probability.new_binary_fuse8(samples, probability.BinaryFuseConfig{
+				seed:              seed
+				max_build_retries: 32
+				duplicate_policy:  .deduplicate
+			})!
+			defer {
+				f8.destroy()
+			}
+			mut f16 := probability.new_binary_fuse16(samples, probability.BinaryFuseConfig{
+				seed:              seed
+				max_build_retries: 32
+				duplicate_policy:  .deduplicate
+			})!
+			defer {
+				f16.destroy()
+			}
+			mut all8 := true
+			mut all16 := true
+			for s in samples {
+				if !f8.maybe_contains(s) {
+					all8 = false
+				}
+				if !f16.maybe_contains(s) {
+					all16 = false
+				}
+			}
+			bool_out = all8
+			bool_sec = all16 && f8.len() == f16.len()
+			int_out = i64(f8.len())
+		}
+		'binary_fuse_dup_reject' {
+			samples := decode_u64_samples(ctx.when_any(case_id, 'samples')!)!
+			defer {
+				unsafe { samples.free() }
+			}
+			if mut bf := probability.new_binary_fuse8(samples, probability.BinaryFuseConfig{
+				seed:              seed
+				max_build_retries: 32
+				duplicate_policy:  .reject
+			})
+			{
+				bf.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+		}
+		'binary_fuse_retry_exhaust' {
+			n := int(ctx.when_int(case_id, 'int_input')!)
+			k0 := u64(ctx.when_int(case_id, 'int_arg')!)
+			retries := int(ctx.when_int(case_id, 'int_limit')!)
+			mut ckeys := []u64{cap: n}
+			defer {
+				unsafe { ckeys.free() }
+			}
+			for i in 0 .. n {
+				ckeys << u64(i + 1)
+			}
+			cseed := hash.HashSeed{
+				k0: k0
+				k1: u64(0x123456789abcdef0)
+			}
+			if mut bf_fail := probability.new_binary_fuse8(ckeys, probability.BinaryFuseConfig{
+				seed:              cseed
+				max_build_retries: 1
+				duplicate_policy:  .reject
+			})
+			{
+				bf_fail.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut bf_ok := probability.new_binary_fuse8(ckeys, probability.BinaryFuseConfig{
+				seed:              cseed
+				max_build_retries: retries
+				duplicate_policy:  .reject
+			})!
+			defer {
+				bf_ok.destroy()
+			}
+			mut all_hit := true
+			for k in ckeys {
+				if !bf_ok.maybe_contains(k) {
+					all_hit = false
+				}
+			}
+			bool_out = all_hit
+			int_out = i64(bf_ok.len())
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -428,6 +527,9 @@ fn test_collections_probability_contract() ! {
 		'hll-incompatible-precision-merge-rejected',
 		'cuckoo-insert-contains-and-remove',
 		'cuckoo-saturation-reverse-log-rollback',
+		'binary-fuse-zero-fn-and-deduplicate',
+		'binary-fuse-duplicate-rejected',
+		'binary-fuse-retry-exhaustion-and-recovery',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'collections-probability'

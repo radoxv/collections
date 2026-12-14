@@ -52,7 +52,7 @@ idempotent).
 - `pub fn (mut bm Bitmap) remove(id u32) !bool` — returns `true` if removed, demotes bitmap container to array container at `<= 4096`, drops empty containers.
 - `pub fn (bm &Bitmap) contains(id u32) bool` — O(log C + log k) or O(log C).
 - `pub fn (bm &Bitmap) cardinality() u64`, `container_count() int`, `is_canonical() bool`
-- `pub fn (bm &Bitmap) intersection(other &Bitmap) !Bitmap`
+- `pub fn (bm &Bitmap) intersection(other &Bitmap) !Bitmap` — uses adaptive exponential+binary galloping when array container or container-key lengths are skewed (`>= 16x`), preserving canonical representation.
 - `pub fn (bm &Bitmap) union_with(other &Bitmap) !Bitmap`
 - `pub fn (bm &Bitmap) difference(other &Bitmap) !Bitmap`
 - `pub fn (bm &Bitmap) equals(other &Bitmap) bool`
@@ -68,4 +68,5 @@ owner (`destroy()` idempotent).
 - `pub fn (r &RankIndex) universe() int`, `total_ones() int`, `destroy()`
 - `pub fn new_select_index(bs &BitSet) !SelectIndex`
 - `pub fn (s &SelectIndex) select(k int) ?int` — O(log W); 0-based index of the `k`-th set bit, or `none` if `k < 0 || k >= total_ones`.
-- `pub fn (s &SelectIndex) universe() int`, `total_ones() int`, `destroy()`
+- `pub fn (s &SelectIndex) select_zero(k int) ?int` — O(log W); 0-based index of the `k`-th unset bit (0 extra memory), or `none` if `k < 0 || k >= total_zeros`.
+- `pub fn (s &SelectIndex) universe() int`, `total_ones() int`, `total_zeros() int`, `destroy()`

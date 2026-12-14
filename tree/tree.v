@@ -18,6 +18,7 @@ pub const err_iterator_invalidated = 20507
 pub const err_empty = 20508
 pub const err_overflow = 20509
 pub const err_buffer_too_small = 20510
+pub const err_out_of_bounds = 20511
 
 const max_btree_order = 100_000_000
 
@@ -911,6 +912,15 @@ pub:
 	value       V
 }
 
+// RadixStep reports the outcome of a RadixCursor step operation.
+// Returning a struct rather than a narrow scalar avoids V 0.5.3 memdup heap
+// promotion on mut-receiver callers under -gc none (vlang/v#33658).
+pub struct RadixStep {
+pub:
+	matched  bool
+	advanced int
+}
+
 struct RadixChildSlot[V] {
 mut:
 	ptr &RadixNode[V] = unsafe { nil }
@@ -931,10 +941,27 @@ mut:
 pub struct RadixTree[V] {
 mut:
 	root          &RadixNode[V] = unsafe { nil }
+	ver           &u64          = unsafe { nil }
 	max_entries   int
 	max_key_bytes int
 	count         int
 	initialized   bool
+}
+
+// RadixCursor is a zero-allocation byte-oriented cursor over a path-compressed
+// RadixTree[V]. Non-owning: valid while the owning RadixTree[V] stays alive and
+// unmutated. Copying a RadixCursor duplicates only its O(1) position state for
+// zero-allocation DFS backtracking without copying key paths.
+pub struct RadixCursor[V] {
+mut:
+	root         &RadixNode[V] = unsafe { nil }
+	node         &RadixNode[V] = unsafe { nil }
+	ver_ptr      &u64          = unsafe { nil }
+	expected_ver u64
+	edge_off     int
+	depth_       int
+	pruned       bool
+	initialized  bool
 }
 
 struct RadixPathStep[V] {
@@ -999,9 +1026,14 @@ pub fn new_radix_tree[V](cfg RadixConfig) !RadixTree[V] {
 	if cfg.max_entries < 1 || cfg.max_key_bytes < 1 {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid radix tree configuration')
 	}
-	root := new_radix_node[V](unsafe { &u8(nil) }, 0)!
+	ver := alloc_zeroed[u64](1, 'radix version allocation failed')!
+	root := new_radix_node[V](unsafe { &u8(nil) }, 0) or {
+		unsafe { free(ver) }
+		return err
+	}
 	return RadixTree[V]{
 		root:          root
+		ver:           ver
 		max_entries:   cfg.max_entries
 		max_key_bytes: cfg.max_key_bytes
 		count:         0
@@ -1010,7 +1042,13 @@ pub fn new_radix_tree[V](cfg RadixConfig) !RadixTree[V] {
 }
 
 fn (r &RadixTree[V]) is_initialized() bool {
-	return r.initialized && r.root != unsafe { nil }
+	return r.initialized && r.root != unsafe { nil } && r.ver != unsafe { nil }
+}
+
+fn (r &RadixTree[V]) bump_ver() {
+	unsafe {
+		*r.ver += 1
+	}
 }
 
 fn find_radix_child[V](node &RadixNode[V], first_byte u8) (int, bool) {
@@ -1117,6 +1155,7 @@ fn (mut r RadixTree[V]) upsert(key string, value V, allow_overwrite bool) ! {
 					return errors.new_literal(err_duplicate_key, .conflict, 'duplicate key in radix tree')
 				}
 				cur.value = value
+				r.bump_ver()
 				return
 			}
 			if r.count >= r.max_entries {
@@ -1126,6 +1165,7 @@ fn (mut r RadixTree[V]) upsert(key string, value V, allow_overwrite bool) ! {
 			cur.value = value
 			r.inc_subtree_vals_to(key, cur)
 			r.count++
+			r.bump_ver()
 			return
 		}
 		c_idx, found := find_radix_child(cur, key[pos])
@@ -1144,6 +1184,7 @@ fn (mut r RadixTree[V]) upsert(key string, value V, allow_overwrite bool) ! {
 			}
 			r.inc_subtree_vals_to(key, cur)
 			r.count++
+			r.bump_ver()
 			return
 		}
 		mut child := unsafe { cur.children[c_idx].ptr }
@@ -1224,6 +1265,7 @@ fn (mut r RadixTree[V]) upsert(key string, value V, allow_overwrite bool) ! {
 		}
 		r.inc_subtree_vals_to(key, cur)
 		r.count++
+		r.bump_ver()
 		return
 	}
 }
@@ -1369,6 +1411,7 @@ pub fn (mut r RadixTree[V]) remove(key string) ?V {
 		}
 		break
 	}
+	r.bump_ver()
 	return removed
 }
 
@@ -1451,12 +1494,20 @@ pub fn (r &RadixTree[V]) len() int {
 	return r.count
 }
 
+// version returns the current monotonic mutation version of r.
+pub fn (r &RadixTree[V]) version() u64 {
+	if !r.is_initialized() {
+		return 0
+	}
+	return unsafe { *r.ver }
+}
+
 // is_empty reports whether r contains no keys.
 pub fn (r &RadixTree[V]) is_empty() bool {
 	return r.len() == 0
 }
 
-// clear removes all keys from r.
+// clear removes all keys from r and increments its mutation version.
 pub fn (mut r RadixTree[V]) clear() {
 	if !r.is_initialized() {
 		return
@@ -1477,16 +1528,304 @@ pub fn (mut r RadixTree[V]) clear() {
 	r.root.value = V{}
 	r.root.subtree_vals = 0
 	r.count = 0
+	r.bump_ver()
 }
 
-// destroy frees all nodes and edge buffers owned by r; idempotent.
+// destroy frees all nodes, edge buffers, and version metadata owned by r; idempotent.
 pub fn (mut r RadixTree[V]) destroy() {
 	if r.root != unsafe { nil } {
 		destroy_radix_subtree(r.root)
 		r.root = unsafe { nil }
 	}
+	if r.ver != unsafe { nil } {
+		unsafe { free(r.ver) }
+		r.ver = unsafe { nil }
+	}
 	r.count = 0
 	r.initialized = false
+}
+
+// cursor opens a zero-allocation byte-oriented cursor positioned at the root of r.
+// Fails with err_uninitialized if r is uninitialized or destroyed.
+// The owning RadixTree[V] must outlive the returned RadixCursor[V].
+pub fn (r &RadixTree[V]) cursor() !RadixCursor[V] {
+	if !r.is_initialized() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized radix tree')
+	}
+	return RadixCursor[V]{
+		root:         r.root
+		node:         r.root
+		ver_ptr:      r.ver
+		expected_ver: unsafe { *r.ver }
+		edge_off:     0
+		depth_:       0
+		pruned:       false
+		initialized:  true
+	}
+}
+
+fn (c RadixCursor[V]) check_live() ! {
+	if !c.initialized || c.root == unsafe { nil } || c.node == unsafe { nil }
+		|| c.ver_ptr == unsafe { nil } {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized radix cursor')
+	}
+	if unsafe { *c.ver_ptr } != c.expected_ver {
+		return errors.new_literal(err_iterator_invalidated, .conflict, 'radix tree mutated during cursor navigation')
+	}
+}
+
+// is_valid reports whether c is initialized and its owning tree has not been mutated.
+pub fn (c RadixCursor[V]) is_valid() bool {
+	if !c.initialized || c.root == unsafe { nil } || c.node == unsafe { nil }
+		|| c.ver_ptr == unsafe { nil } {
+		return false
+	}
+	return unsafe { *c.ver_ptr } == c.expected_ver
+}
+
+// is_pruned reports whether prune_subtree() has been called on c.
+pub fn (c RadixCursor[V]) is_pruned() bool {
+	return c.is_valid() && c.pruned
+}
+
+// depth returns the matched byte depth from the root (0 if uninitialized or invalidated).
+pub fn (c RadixCursor[V]) depth() int {
+	return if c.is_valid() { c.depth_ } else { 0 }
+}
+
+// at_node reports whether c is positioned at a compressed node boundary rather than mid-edge.
+pub fn (c RadixCursor[V]) at_node() !bool {
+	c.check_live()!
+	return c.edge_off == c.node.edge_len
+}
+
+// has_value reports whether a stored key terminates at c's exact byte position.
+// Returns false when c is mid-edge or pruned.
+pub fn (c RadixCursor[V]) has_value() !bool {
+	c.check_live()!
+	if c.pruned {
+		return false
+	}
+	return c.edge_off == c.node.edge_len && c.node.has_val
+}
+
+// value returns (value, true) if a stored key terminates at c's exact byte position,
+// or (V{}, false) when mid-edge, pruned, or on a non-terminal internal node.
+pub fn (c RadixCursor[V]) value() !(V, bool) {
+	c.check_live()!
+	if !c.pruned && c.edge_off == c.node.edge_len && c.node.has_val {
+		return c.node.value, true
+	}
+	return V{}, false
+}
+
+// prefix_count returns the number of stored keys whose byte prefix matches c's path
+// (0 when pruned). Matches RadixTree.prefix_count(current_prefix).
+pub fn (c RadixCursor[V]) prefix_count() !int {
+	c.check_live()!
+	if c.pruned {
+		return 0
+	}
+	return c.node.subtree_vals
+}
+
+// remaining_edge_len returns the number of unmatched bytes remaining on the current
+// compressed edge (0 at a node boundary or when pruned).
+pub fn (c RadixCursor[V]) remaining_edge_len() !int {
+	c.check_live()!
+	if c.pruned {
+		return 0
+	}
+	return c.node.edge_len - c.edge_off
+}
+
+// remaining_edge_byte returns the byte at offset in [0, remaining_edge_len()) along
+// the current compressed edge without allocating.
+pub fn (c RadixCursor[V]) remaining_edge_byte(offset int) !u8 {
+	c.check_live()!
+	rem := if c.pruned { 0 } else { c.node.edge_len - c.edge_off }
+	if offset < 0 || offset >= rem {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'radix cursor edge offset out of bounds')
+	}
+	return unsafe { c.node.edge_data[c.edge_off + offset] }
+}
+
+// step_byte advances c by a single byte b in O(1) inside a compressed edge or
+// O(log child_count) at a node boundary (0 heap allocations).
+// Returns RadixStep{ matched: false, advanced: 0 } leaving c unchanged if b does
+// not match or c is pruned.
+pub fn (mut c RadixCursor[V]) step_byte(b u8) !RadixStep {
+	c.check_live()!
+	if c.pruned {
+		return RadixStep{}
+	}
+	if c.edge_off < c.node.edge_len {
+		if unsafe { c.node.edge_data[c.edge_off] } != b {
+			return RadixStep{}
+		}
+		c.edge_off++
+		c.depth_++
+		return RadixStep{
+			matched:  true
+			advanced: 1
+		}
+	}
+	c_idx, found := find_radix_child(c.node, b)
+	if !found {
+		return RadixStep{}
+	}
+	c.node = unsafe { c.node.children[c_idx].ptr }
+	c.edge_off = 1
+	c.depth_++
+	return RadixStep{
+		matched:  true
+		advanced: 1
+	}
+}
+
+fn (mut c RadixCursor[V]) step_raw(ptr &u8, len int) !RadixStep {
+	c.check_live()!
+	if c.pruned {
+		return RadixStep{}
+	}
+	if len == 0 {
+		return RadixStep{
+			matched:  true
+			advanced: 0
+		}
+	}
+	mut cur := c.node
+	mut off := c.edge_off
+	mut pos := 0
+	for pos < len {
+		if off < cur.edge_len {
+			rem_edge := cur.edge_len - off
+			rem_pref := len - pos
+			cmp_len := if rem_pref < rem_edge { rem_pref } else { rem_edge }
+			lcp := radix_lcp(unsafe { cur.edge_data + off }, cmp_len, unsafe { ptr + pos },
+				cmp_len)
+			if lcp != cmp_len {
+				return RadixStep{}
+			}
+			off += cmp_len
+			pos += cmp_len
+		} else {
+			c_idx, found := find_radix_child(cur, unsafe { ptr[pos] })
+			if !found {
+				return RadixStep{}
+			}
+			cur = unsafe { cur.children[c_idx].ptr }
+			off = 1
+			pos++
+		}
+	}
+	c.node = cur
+	c.edge_off = off
+	c.depth_ += len
+	return RadixStep{
+		matched:  true
+		advanced: len
+	}
+}
+
+// step_bytes atomically advances c along all bytes in prefix (0 heap allocations).
+// On partial mismatch or pruned cursor, leaves c unchanged and returns matched: false.
+pub fn (mut c RadixCursor[V]) step_bytes(prefix []u8) !RadixStep {
+	return c.step_raw(unsafe { &u8(prefix.data) }, prefix.len)
+}
+
+// step_prefix atomically advances c along all UTF-8/raw bytes in prefix (0 heap allocations).
+// On partial mismatch or pruned cursor, leaves c unchanged and returns matched: false.
+pub fn (mut c RadixCursor[V]) step_prefix(prefix string) !RadixStep {
+	return c.step_raw(prefix.str, prefix.len)
+}
+
+// child_count returns the number of outgoing single-byte transitions from c's
+// current position (0 when pruned, 1 when mid-edge, node.child_count at a node).
+pub fn (c RadixCursor[V]) child_count() !int {
+	c.check_live()!
+	if c.pruned {
+		return 0
+	}
+	if c.edge_off < c.node.edge_len {
+		return 1
+	}
+	return c.node.child_count
+}
+
+// child_byte returns the byte label of outgoing single-byte transition index
+// in [0, child_count()) in ascending byte order.
+pub fn (c RadixCursor[V]) child_byte(index int) !u8 {
+	c.check_live()!
+	if c.pruned {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'radix cursor child index out of bounds')
+	}
+	if c.edge_off < c.node.edge_len {
+		if index != 0 {
+			return errors.new_literal(err_out_of_bounds, .invalid_input, 'radix cursor child index out of bounds')
+		}
+		return unsafe { c.node.edge_data[c.edge_off] }
+	}
+	if index < 0 || index >= c.node.child_count {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'radix cursor child index out of bounds')
+	}
+	child := unsafe { c.node.children[index].ptr }
+	return unsafe { child.edge_data[0] }
+}
+
+// child_cursor returns a new RadixCursor[V] advanced by 1 byte along outgoing
+// transition index in [0, child_count()) without mutating c or allocating on the heap.
+pub fn (c RadixCursor[V]) child_cursor(index int) !RadixCursor[V] {
+	c.check_live()!
+	if c.pruned {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'radix cursor child index out of bounds')
+	}
+	if c.edge_off < c.node.edge_len {
+		if index != 0 {
+			return errors.new_literal(err_out_of_bounds, .invalid_input, 'radix cursor child index out of bounds')
+		}
+		return RadixCursor[V]{
+			root:         c.root
+			node:         c.node
+			ver_ptr:      c.ver_ptr
+			expected_ver: c.expected_ver
+			edge_off:     c.edge_off + 1
+			depth_:       c.depth_ + 1
+			pruned:       false
+			initialized:  true
+		}
+	}
+	if index < 0 || index >= c.node.child_count {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'radix cursor child index out of bounds')
+	}
+	child := unsafe { c.node.children[index].ptr }
+	return RadixCursor[V]{
+		root:         c.root
+		node:         child
+		ver_ptr:      c.ver_ptr
+		expected_ver: c.expected_ver
+		edge_off:     1
+		depth_:       c.depth_ + 1
+		pruned:       false
+		initialized:  true
+	}
+}
+
+// prune_subtree marks c's subtree as pruned so subsequent descent (step_byte,
+// step_bytes, step_prefix, child_count, child_cursor) skips all descendants.
+// Sibling or parent cursor copies remain unaffected.
+pub fn (mut c RadixCursor[V]) prune_subtree() ! {
+	c.check_live()!
+	c.pruned = true
+}
+
+// reset repositions c back to the root of the owning tree and clears any pruned state.
+pub fn (mut c RadixCursor[V]) reset() ! {
+	c.check_live()!
+	c.node = c.root
+	c.edge_off = 0
+	c.depth_ = 0
+	c.pruned = false
 }
 
 // ============================================================================

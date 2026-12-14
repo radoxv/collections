@@ -3,18 +3,21 @@
 `import collections.probability`
 
 Seeded probabilistic data structures with explicit statistical parameters and
-compatibility-checked merges: `Bloom`, `CountMin`, `Hll` (HyperLogLog), and
-`CuckooFilter`. Runtime dependencies: `collections.bitset`, `collections.hash`,
-`memory`, `base.errors`, `math`, `math.bits`.
+compatibility-checked merges: `Bloom`, `CountMin`, `Hll` (HyperLogLog),
+`CuckooFilter`, and static `BinaryFuse8` / `BinaryFuse16` filters. Runtime
+dependencies: `collections.bitset`, `collections.hash`, `memory`, `base.errors`,
+`math`, `math.bits`.
 
 ## Error Codes (`20800..20899`)
 
 | Constant | Code | `base.errors.Code` | Meaning |
 |---|---|---|---|
-| `err_invalid_config` | `20801` | `.invalid_input` | Invalid bit/hash/width/depth counts, `precision` outside `[4, 16]`, non-power-of-two cuckoo buckets, invalid bucket size (`not in {2, 4}`) or fingerprint bits (`not in {8, 12, 16}`), or `max_kicks <= 0` |
+| `err_invalid_config` | `20801` | `.invalid_input` | Invalid bit/hash/width/depth counts, `precision` outside `[4, 16]`, non-power-of-two cuckoo buckets, invalid bucket size (`not in {2, 4}`) or fingerprint bits (`not in {8, 12, 16}`), `max_kicks <= 0`, `.unset` `DuplicatePolicy`, or `max_build_retries <= 0` |
 | `err_uninitialized` | `20802` | `.invalid_input` | Operation called on zero-value or destroyed sketch/filter |
 | `err_incompatible_params` | `20803` | `.invalid_input` | `merge` attempted between sketches with differing dimensions, precision, or `HashSeed` |
 | `err_overflow` | `20804` | `.invalid_input` | Size or counter allocation overflow |
+| `err_build_failed` | `20805` | `.limit_exceeded` | Static Binary Fuse peeling exhausted explicit `max_build_retries` |
+| `err_duplicate_key` | `20806` | `.conflict` | Duplicate key detected during Binary Fuse build under `DuplicatePolicy.reject` |
 
 ## Public Types & API
 
@@ -74,3 +77,21 @@ returning `false`. Not thread-safe. Single owner (`destroy()` idempotent).
 - `pub fn (mut cf CuckooFilter) remove(key []u8) bool` — removes one matching fingerprint from either candidate bucket and decrements `len()`. **Precondition:** only remove a key with an **outstanding** prior successful `try_insert` (not merely inserted and already removed) to avoid false-negative deletion of colliding fingerprints.
 - `pub fn (cf &CuckooFilter) len() int`, `cap() int`, `bucket_count() int`, `slot_fingerprint(bucket int, slot int) !u16` (read-only slot diagnostic for rollback inspection)
 - `pub fn (mut cf CuckooFilter) clear()`, `pub fn (mut cf CuckooFilter) destroy()`
+
+### `BinaryFuse8` & `BinaryFuse16` (Static 3-Wise Binary Fuse Filters)
+Immutable static membership filters storing 8-bit (`~9–10 bits/key` at scale,
+`~2^-8` FP rate) or 16-bit (`~18–19 bits/key` at scale, `~2^-16` FP rate)
+fingerprints with **0 false negatives guaranteed** for every encoded key. Built
+deterministically from an explicit `hash.HashSeed` and bounded
+`max_build_retries`; callers handle `err_build_failed` explicitly (e.g., falling
+back to `Bloom`). Temporary peeling workspace is preallocated and released via
+`defer` on every exit path (0 leaks under `-gc none`). Does not mutate input
+`keys`. Single owner (`destroy()` idempotent).
+- `pub enum DuplicatePolicy { unset; reject; deduplicate }` — `.unset` fails closed (`err_invalid_config`); `.reject` fails closed on duplicate input keys (`err_duplicate_key`); `.deduplicate` deduplicates a temporary copy before peeling.
+- `pub struct BinaryFuseConfig { pub: seed hash.HashSeed; max_build_retries int; duplicate_policy DuplicatePolicy }` (`max_build_retries >= 1`, `duplicate_policy != .unset`)
+- `pub fn new_binary_fuse8(keys []u64, cfg BinaryFuseConfig) !BinaryFuse8`
+- `pub fn new_binary_fuse16(keys []u64, cfg BinaryFuseConfig) !BinaryFuse16`
+- `pub fn (bf &BinaryFuse8) maybe_contains(key u64) bool` — O(1) (3 array reads, 2 XORs, 0 allocations).
+- `pub fn (bf &BinaryFuse8) is_valid() bool`, `len() int`, `capacity() int`, `byte_len() int`, `bits_per_key() f64`
+- `pub fn (mut bf BinaryFuse8) destroy()` — idempotent.
+- Identical method set on `BinaryFuse16`. Empty `keys` produces a valid filter (`len() == 0`, `maybe_contains(_) == false`).

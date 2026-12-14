@@ -520,3 +520,271 @@ fn test_radix_tree_deep_nested_prefixes_no_leak() ! {
 	unsafe { k49.free() }
 	assert rt.get(full) == none
 }
+
+fn assert_cursor_step_byte(mut cur RadixCursor[int], b u8, expected bool) ! {
+	got := cur.step_byte(b)!
+	assert got.matched == expected
+	assert got.advanced == if expected { 1 } else { 0 }
+}
+
+fn assert_cursor_step_prefix(mut cur RadixCursor[int], p string, expected bool) ! {
+	got := cur.step_prefix(p)!
+	assert got.matched == expected
+	assert got.advanced == if expected { p.len } else { 0 }
+}
+
+fn assert_cursor_step_bytes(mut cur RadixCursor[int], p []u8, expected bool) ! {
+	got := cur.step_bytes(p)!
+	assert got.matched == expected
+	assert got.advanced == if expected { p.len } else { 0 }
+}
+
+fn assert_cursor_at_node(cur &RadixCursor[int], expected bool) ! {
+	got := cur.at_node()!
+	assert got == expected
+}
+
+fn assert_cursor_has_value(cur &RadixCursor[int], expected bool) ! {
+	got := cur.has_value()!
+	assert got == expected
+}
+
+fn assert_cursor_child_byte(cur &RadixCursor[int], idx int, expected u8) ! {
+	got := cur.child_byte(idx)!
+	assert got == expected
+}
+
+fn assert_cursor_rem_byte(cur &RadixCursor[int], off int, expected u8) ! {
+	got := cur.remaining_edge_byte(off)!
+	assert got == expected
+}
+
+fn check_cursor_step_byte_err(mut cur RadixCursor[int], b u8) int {
+	if _ := cur.step_byte(b) {
+		return 0
+	} else {
+		code := errors.code_of(err)
+		errors.destroy_error(err)
+		return code
+	}
+}
+
+fn check_cursor_rem_byte_err(cur &RadixCursor[int], off int) int {
+	if _ := cur.remaining_edge_byte(off) {
+		return 0
+	} else {
+		code := errors.code_of(err)
+		errors.destroy_error(err)
+		return code
+	}
+}
+
+fn test_radix_cursor_navigation_prune_and_invalidation() ! {
+	// Zero-value tree & cursor fail closed
+	mut zt := RadixTree[int]{}
+	assert zt.version() == 0
+	if _ := zt.cursor() {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_uninitialized
+		errors.destroy_error(err)
+	}
+	mut zc := RadixCursor[int]{}
+	assert !zc.is_valid()
+	assert !zc.is_pruned()
+	assert zc.depth() == 0
+	assert check_cursor_step_byte_err(mut zc, u8(`a`)) == err_uninitialized
+
+	mut rt := new_radix_tree[int](RadixConfig{
+		max_entries:   32
+		max_key_bytes: 64
+	})!
+	defer {
+		rt.destroy()
+	}
+	v0 := rt.version()
+	rt.insert('', 1)!
+	rt.insert('/api/v1', 100)!
+	rt.insert('/api/v1/users', 200)!
+	rt.insert('/api/v2/items', 300)!
+	assert rt.version() == v0 + 4
+
+	mut cur := rt.cursor()!
+	assert cur.is_valid()
+	assert !cur.is_pruned()
+	assert cur.depth() == 0
+	assert_cursor_at_node(&cur, true)!
+	assert_cursor_has_value(&cur, true)!
+	root_val, root_ok := cur.value()!
+	assert root_ok && root_val == 1
+	assert cur.prefix_count()! == 4
+
+	// Step byte-by-byte into compressed edge '/api/v' (len 6)
+	assert_cursor_step_byte(mut cur, u8(`/`), true)!
+	assert cur.depth() == 1
+	assert_cursor_at_node(&cur, false)!
+	assert_cursor_has_value(&cur, false)!
+	mid_val, mid_ok := cur.value()!
+	assert !mid_ok && mid_val == 0
+	assert cur.prefix_count()! == 3
+	assert cur.remaining_edge_len()! == 5
+	assert_cursor_rem_byte(&cur, 0, u8(`a`))!
+	assert_cursor_rem_byte(&cur, 4, u8(`v`))!
+	assert check_cursor_rem_byte_err(&cur, 5) == err_out_of_bounds
+	assert cur.child_count()! == 1
+	assert_cursor_child_byte(&cur, 0, u8(`a`))!
+
+	// Partial mismatch leaves cursor unchanged (atomic)
+	assert_cursor_step_prefix(mut cur, 'apx', false)!
+	assert cur.depth() == 1
+	assert cur.remaining_edge_len()! == 5
+
+	// Advance to shared branch '/api/v'
+	mut pref_bytes := [u8(`a`), `p`, `i`, `/`, `v`]
+	defer {
+		unsafe { pref_bytes.free() }
+	}
+	assert_cursor_step_bytes(mut cur, pref_bytes, true)!
+	assert cur.depth() == 6
+	assert_cursor_at_node(&cur, true)!
+	assert_cursor_has_value(&cur, false)!
+	assert cur.child_count()! == 2
+	assert_cursor_child_byte(&cur, 0, u8(`1`))!
+	assert_cursor_child_byte(&cur, 1, u8(`2`))!
+
+	// Zero-alloc branch via child_cursor + prune_subtree independence
+	mut c1 := cur.child_cursor(0)!
+	mut c2 := cur.child_cursor(1)!
+	assert_cursor_has_value(&c1, true)!
+	v1_val, v1_ok := c1.value()!
+	assert v1_ok && v1_val == 100
+	assert c1.prefix_count()! == 2
+
+	// Prune c1: blocks descent, does not affect c2 or parent cur
+	c1.prune_subtree()!
+	assert c1.is_pruned()
+	assert c1.child_count()! == 0
+	assert c1.prefix_count()! == 0
+	assert_cursor_has_value(&c1, false)!
+	assert_cursor_step_byte(mut c1, u8(`/`), false)!
+	assert_cursor_step_prefix(mut c1, '/users', false)!
+	assert !c2.is_pruned()
+	assert_cursor_step_prefix(mut c2, '/items', true)!
+	v2_val, v2_ok := c2.value()!
+	assert v2_ok && v2_val == 300
+
+	// Reset brings pruned cursor back to root
+	c1.reset()!
+	assert !c1.is_pruned()
+	assert c1.depth() == 0
+	assert c1.prefix_count()! == 4
+
+	// Mutating tree invalidates all live cursors
+	rt.set('/api/v1', 111)!
+	assert !cur.is_valid()
+	assert !c1.is_valid()
+	assert !c2.is_valid()
+	assert check_cursor_step_byte_err(mut cur, u8(`1`)) == err_iterator_invalidated
+	if _, _ := c1.value() {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_iterator_invalidated
+		assert errors.category_of(err) == .conflict
+		errors.destroy_error(err)
+	}
+}
+
+fn check_cursor_invalidated_methods(mut cur RadixCursor[int], sample []u8) {
+	if _ := cur.reset() {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_iterator_invalidated
+		errors.destroy_error(err)
+	}
+	if _ := cur.child_cursor(0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_iterator_invalidated
+		errors.destroy_error(err)
+	}
+	if _ := cur.step_bytes(sample) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_iterator_invalidated
+		errors.destroy_error(err)
+	}
+	if _ := cur.remaining_edge_byte(0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_iterator_invalidated
+		errors.destroy_error(err)
+	}
+}
+
+fn test_radix_cursor_all_mutations_and_failed_ops_versioning() ! {
+	mut rt := new_radix_tree[int](RadixConfig{
+		max_entries:   3
+		max_key_bytes: 8
+	})!
+	defer {
+		rt.destroy()
+	}
+	mut sample := [u8(`a`), `b`]
+	defer {
+		unsafe { sample.free() }
+	}
+	rt.insert('ab', 1)!
+	rt.insert('abcd', 2)!
+
+	// Failed / no-op operations MUST NOT bump version or invalidate cursors
+	v_before := rt.version()
+	mut c_keep := rt.cursor()!
+	if _ := rt.insert('ab', 99) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_duplicate_key
+		errors.destroy_error(err)
+	}
+	if _ := rt.insert('123456789', 99) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_full
+		errors.destroy_error(err)
+	}
+	assert rt.remove('missing') == none
+	assert rt.version() == v_before
+	assert c_keep.is_valid()
+	assert_cursor_step_byte(mut c_keep, u8(`a`), true)!
+
+	// Successful insert bumps version and invalidates c_keep
+	rt.insert('abef', 3)!
+	assert rt.version() == v_before + 1
+	assert !c_keep.is_valid()
+	check_cursor_invalidated_methods(mut c_keep, sample)
+
+	// Full tree insert failure leaves version unchanged
+	v_full := rt.version()
+	mut c_full := rt.cursor()!
+	if _ := rt.insert('zz', 4) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_full
+		errors.destroy_error(err)
+	}
+	assert rt.version() == v_full
+	assert c_full.is_valid()
+
+	// Successful remove (with edge collapse) invalidates c_full
+	assert (rt.remove('abef') or { -1 }) == 3
+	assert rt.version() == v_full + 1
+	assert !c_full.is_valid()
+	check_cursor_invalidated_methods(mut c_full, sample)
+
+	// Successful clear invalidates live cursor
+	v_pre_clear := rt.version()
+	mut c_clr := rt.cursor()!
+	rt.clear()
+	assert rt.version() == v_pre_clear + 1
+	assert !c_clr.is_valid()
+	check_cursor_invalidated_methods(mut c_clr, sample)
+}

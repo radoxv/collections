@@ -1,13 +1,17 @@
 // Module search provides static search structures over explicitly ordered
 // sequences with portable local V layouts: `SortedView[T]`, `Eytzinger[T]`,
-// block-layout `ImplicitBTree[T]`, and collation-explicit `PrefixIndex`.
-// Runtime dependencies: `collections`, `collections.text`, `memory`, `base.errors`.
+// block-layout `ImplicitBTree[T]`, collation-explicit `PrefixIndex`, and
+// compressed monotone `EliasFano`.
+// Runtime dependencies: `collections`, `collections.text`, `collections.bitset`,
+// `memory`, `base.errors`, `math.bits`.
 module search
 
 import collections
+import collections.bitset
 import collections.text
 import memory
 import base.errors
+import math.bits
 
 // Local stable error codes for module search (21100..21199).
 pub const err_invalid_config = 21101
@@ -16,6 +20,9 @@ pub const err_not_sorted = 21103
 pub const err_out_of_bounds = 21104
 pub const err_invalid_utf8 = 21105
 pub const err_overflow = 21106
+pub const err_buffer_too_small = 21107
+
+const search_gallop_ratio_threshold = 16
 
 // IndexRange represents a half-open `[start, end)` index range.
 pub struct IndexRange {
@@ -175,6 +182,192 @@ pub fn (v SortedView[T]) at(index int) !T {
 		return errors.new_literal(err_out_of_bounds, .invalid_input, 'sorted_view index out of bounds')
 	}
 	return v.items[index]
+}
+
+fn search_slices_overlap(a voidptr, a_bytes u64, b voidptr, b_bytes u64) bool {
+	if a_bytes == 0 || b_bytes == 0 || a == unsafe { nil } || b == unsafe { nil } {
+		return false
+	}
+	sa := u64(a)
+	sb := u64(b)
+	if sa <= sb {
+		return sb - sa < a_bytes
+	}
+	return sa - sb < b_bytes
+}
+
+fn gallop_lower_bound_slice[T](items []T, start int, target T, cmp collections.CompareFn[T]) int {
+	n := items.len
+	if start >= n {
+		return n
+	}
+	if cmp(items[start], target) >= 0 {
+		return start
+	}
+	mut lo := start
+	mut step := 1
+	mut hi := n
+	for {
+		rem := n - lo
+		if step >= rem {
+			hi = n
+			break
+		}
+		probe := lo + step
+		if cmp(items[probe], target) < 0 {
+			lo = probe
+			next_rem := n - lo
+			if step <= next_rem >> 1 {
+				step <<= 1
+			} else {
+				step = next_rem
+			}
+		} else {
+			hi = probe
+			break
+		}
+	}
+	mut l := lo + 1
+	mut r := hi
+	for l < r {
+		mid := l + (r - l) / 2
+		if cmp(items[mid], target) < 0 {
+			l = mid + 1
+		} else {
+			r = mid
+		}
+	}
+	return l
+}
+
+fn count_intersect_sorted[T](small []T, large []T, cmp collections.CompareFn[T]) int {
+	s_len := small.len
+	l_len := large.len
+	if s_len == 0 || l_len == 0 {
+		return 0
+	}
+	mut n := 0
+	if l_len / s_len >= search_gallop_ratio_threshold {
+		mut ib := 0
+		for ia := 0; ia < s_len && ib < l_len; ia++ {
+			target := small[ia]
+			ib = gallop_lower_bound_slice[T](large, ib, target, cmp)
+			if ib < l_len && cmp(large[ib], target) == 0 {
+				n++
+				ib++
+			}
+		}
+		return n
+	}
+	mut ia := 0
+	mut ib := 0
+	for ia < s_len && ib < l_len {
+		c := cmp(small[ia], large[ib])
+		if c == 0 {
+			n++
+			ia++
+			ib++
+		} else if c < 0 {
+			ia++
+		} else {
+			ib++
+		}
+	}
+	return n
+}
+
+fn write_intersect_sorted[T](small []T, large []T, cmp collections.CompareFn[T], mut dst []T) int {
+	s_len := small.len
+	l_len := large.len
+	if s_len == 0 || l_len == 0 {
+		return 0
+	}
+	mut n := 0
+	if l_len / s_len >= search_gallop_ratio_threshold {
+		mut ib := 0
+		for ia := 0; ia < s_len && ib < l_len; ia++ {
+			target := small[ia]
+			ib = gallop_lower_bound_slice[T](large, ib, target, cmp)
+			if ib < l_len && cmp(large[ib], target) == 0 {
+				dst[n] = target
+				n++
+				ib++
+			}
+		}
+		return n
+	}
+	mut ia := 0
+	mut ib := 0
+	for ia < s_len && ib < l_len {
+		c := cmp(small[ia], large[ib])
+		if c == 0 {
+			dst[n] = small[ia]
+			n++
+			ia++
+			ib++
+		} else if c < 0 {
+			ia++
+		} else {
+			ib++
+		}
+	}
+	return n
+}
+
+// intersect_into computes the sorted multiset intersection of `v` and `other`
+// into `dst[0..n]` with zero heap allocations, switching adaptively between
+// two-cursor linear merge and exponential+binary galloping when lengths are
+// skewed. Preserves exact parity with linear two-cursor merge on duplicates.
+// Fails atomically with `err_uninitialized` on zero views, `err_invalid_config`
+// on differing comparators or overlapping `dst`, and `err_buffer_too_small`
+// leaving all of `dst` untouched if `dst.len < n`.
+pub fn (v SortedView[T]) intersect_into(other SortedView[T], mut dst []T) !int {
+	if !v.is_initialized() || !other.is_initialized() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'sorted_view is uninitialized')
+	}
+	if voidptr(v.cmp) != voidptr(other.cmp) {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'sorted_view comparator mismatch')
+	}
+	elem_sz := u64(sizeof(T))
+	if dst.len > 0 {
+		dst_bytes := memory.checked_mul_u64(u64(dst.len), elem_sz) or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_overflow, .invalid_input, 'intersection buffer size overflow')
+		}
+		if v.items.len > 0 {
+			v_bytes := memory.checked_mul_u64(u64(v.items.len), elem_sz) or {
+				errors.destroy_error(err)
+				return errors.new_literal(err_overflow, .invalid_input, 'intersection input size overflow')
+			}
+			if search_slices_overlap(v.items.data, v_bytes, dst.data, dst_bytes) {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'intersection destination aliases input')
+			}
+		}
+		if other.items.len > 0 {
+			o_bytes := memory.checked_mul_u64(u64(other.items.len), elem_sz) or {
+				errors.destroy_error(err)
+				return errors.new_literal(err_overflow, .invalid_input, 'intersection input size overflow')
+			}
+			if search_slices_overlap(other.items.data, o_bytes, dst.data, dst_bytes) {
+				return errors.new_literal(err_invalid_config, .invalid_input, 'intersection destination aliases input')
+			}
+		}
+	}
+	if v.items.len == 0 || other.items.len == 0 {
+		return 0
+	}
+	small := if v.items.len <= other.items.len { v.items } else { other.items }
+	large := if v.items.len <= other.items.len { other.items } else { v.items }
+	if dst.len < small.len {
+		needed := count_intersect_sorted[T](small, large, v.cmp)
+		if dst.len < needed {
+			return errors.new_literal(err_buffer_too_small, .invalid_input, 'intersection destination buffer too small')
+		}
+		if needed == 0 {
+			return 0
+		}
+	}
+	return write_intersect_sorted[T](small, large, v.cmp, mut dst)
 }
 
 // =============================================================================
@@ -827,4 +1020,342 @@ pub fn (mut p PrefixIndex) destroy() {
 	p.coll = .unset
 	p.count = 0
 	p.initialized = false
+}
+
+// =============================================================================
+// EliasFano (Compressed Monotone Non-Decreasing u64 Index)
+// =============================================================================
+
+// EliasFanoMatch pairs the smallest matching index with its decoded u64 value.
+pub struct EliasFanoMatch {
+pub:
+	index int
+	value u64
+}
+
+// EliasFano stores a monotone non-decreasing sequence of u64 values in
+// compressed bit-packed Elias-Fano form (upper bits indexed by
+// `collections.bitset.SelectIndex` + bit-packed lower bits).
+// Supports empty sequences, duplicates, all-zero lists, and inclusive max_u64.
+// Single owner; call `destroy()` idempotently under -gc none.
+pub struct EliasFano {
+mut:
+	low_words      &u64 = unsafe { nil }
+	low_word_count int
+	low_bits_      int
+	low_mask       u64
+	high_sel       bitset.SelectIndex
+	high_len       int
+	max_hi         int
+	min_val        u64
+	max_val        u64
+	count          int
+	initialized    bool
+}
+
+const elias_fano_linear_bucket_cutoff = 8
+
+fn translate_bitset_err(err IError) IError {
+	code := errors.code_of(err)
+	errors.destroy_error(err)
+	if code == bitset.err_overflow {
+		return errors.new_literal(err_overflow, .invalid_input, 'elias_fano high-bits size overflow')
+	}
+	return errors.new_literal(err_invalid_config, .invalid_input, 'elias_fano high-bits allocation failed')
+}
+
+// new_elias_fano validates non-decreasing order of `items` and builds a
+// compressed Elias-Fano index. Empty input is valid. Rejects unsorted input
+// with `err_not_sorted` and size overflow with `err_overflow`.
+pub fn new_elias_fano(items []u64) !EliasFano {
+	n := items.len
+	for i := 0; i + 1 < n; i++ {
+		if items[i] > items[i + 1] {
+			return errors.new_literal(err_not_sorted, .invalid_input, 'elias_fano input is not monotone non-decreasing')
+		}
+	}
+	if n == 0 {
+		return EliasFano{
+			initialized: true
+		}
+	}
+	min_val := items[0]
+	u_max := items[n - 1]
+	n_u64 := u64(n)
+	q := u_max / n_u64
+	// q in [0, max_u64] guarantees l in [0, 63] strictly, avoiding any shift >= 64
+	// and avoiding any u_max + 1 overflow when u_max == max_u64.
+	l := if q == 0 { 0 } else { 63 - bits.leading_zeros_64(q) }
+	low_mask := if l == 0 { u64(0) } else { (u64(1) << u64(l)) - 1 }
+	max_hi_u64 := u_max >> u64(l)
+	high_len_u64 := memory.checked_add_u64(n_u64, max_hi_u64) or {
+		errors.destroy_error(err)
+		return errors.new_literal(err_overflow, .invalid_input, 'elias_fano high-bits length overflow')
+	}
+	if max_hi_u64 > u64(max_int) || high_len_u64 > u64(max_int) || high_len_u64 == 0 {
+		return errors.new_literal(err_overflow, .invalid_input, 'elias_fano high-bits length overflow')
+	}
+	high_len := int(high_len_u64)
+	max_hi := int(max_hi_u64)
+
+	mut low_word_count := 0
+	mut low_words := unsafe { &u64(nil) }
+	if l > 0 {
+		total_low_bits := memory.checked_mul_u64(n_u64, u64(l)) or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_overflow, .invalid_input, 'elias_fano low-bits size overflow')
+		}
+		padded_bits := memory.checked_add_u64(total_low_bits, u64(63)) or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_overflow, .invalid_input, 'elias_fano low-bits size overflow')
+		}
+		wc_u64 := padded_bits >> 6
+		low_bytes := memory.checked_mul_u64(wc_u64, u64(sizeof(u64))) or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_overflow, .invalid_input, 'elias_fano low-bits byte overflow')
+		}
+		if wc_u64 > u64(max_int) || low_bytes > u64(max_int) {
+			return errors.new_literal(err_overflow, .invalid_input, 'elias_fano low-bits byte overflow')
+		}
+		low_word_count = int(wc_u64)
+		low_words = unsafe { &u64(vcalloc(int(low_bytes))) }
+		if low_words == unsafe { nil } {
+			return errors.new_literal(err_overflow, .invalid_input, 'elias_fano low-bits allocation failed')
+		}
+	}
+	mut ok := false
+	defer {
+		if !ok && low_words != unsafe { nil } {
+			unsafe { free(low_words) }
+		}
+	}
+
+	mut bs_box := unsafe { &bitset.BitSet(vcalloc(int(sizeof(bitset.BitSet)))) }
+	if bs_box == unsafe { nil } {
+		return errors.new_literal(err_overflow, .invalid_input, 'elias_fano high-bits box allocation failed')
+	}
+	defer {
+		bs_box.destroy()
+		unsafe { free(bs_box) }
+	}
+	unsafe {
+		*bs_box = bitset.new_bit_set(high_len) or { return translate_bitset_err(err) }
+	}
+	for i := 0; i < n; i++ {
+		val := items[i]
+		hi := int(val >> u64(l))
+		pos := i + hi
+		bs_box.set(pos) or { return translate_bitset_err(err) }
+		if l > 0 {
+			lo_val := val & low_mask
+			bit_pos := u64(i) * u64(l)
+			w := int(bit_pos >> 6)
+			off := u64(bit_pos & 63)
+			unsafe {
+				low_words[w] |= lo_val << off
+				if off + u64(l) > 64 {
+					low_words[w + 1] |= lo_val >> (u64(64) - off)
+				}
+			}
+		}
+	}
+	high_sel := bitset.new_select_index(bs_box) or { return translate_bitset_err(err) }
+	ok = true
+	return EliasFano{
+		low_words:      low_words
+		low_word_count: low_word_count
+		low_bits_:      l
+		low_mask:       low_mask
+		high_sel:       high_sel
+		high_len:       high_len
+		max_hi:         max_hi
+		min_val:        min_val
+		max_val:        u_max
+		count:          n
+		initialized:    true
+	}
+}
+
+fn (ef &EliasFano) is_initialized() bool {
+	if !ef.initialized {
+		return false
+	}
+	if ef.count == 0 {
+		return true
+	}
+	if !ef.high_sel.is_valid() {
+		return false
+	}
+	if ef.low_bits_ > 0 && ef.low_words == unsafe { nil } {
+		return false
+	}
+	return true
+}
+
+fn (ef &EliasFano) read_low(index int) u64 {
+	if ef.low_bits_ == 0 {
+		return 0
+	}
+	bit_pos := u64(index) * u64(ef.low_bits_)
+	w := int(bit_pos >> 6)
+	off := u64(bit_pos & 63)
+	mut v := unsafe { ef.low_words[w] } >> off
+	if off + u64(ef.low_bits_) > 64 {
+		v |= unsafe { ef.low_words[w + 1] } << (u64(64) - off)
+	}
+	return v & ef.low_mask
+}
+
+// len returns the number of indexed u64 elements.
+pub fn (ef &EliasFano) len() int {
+	return if ef.is_initialized() { ef.count } else { 0 }
+}
+
+// is_empty reports whether the index contains zero elements.
+pub fn (ef &EliasFano) is_empty() bool {
+	return ef.len() == 0
+}
+
+// low_bits returns the bit width `l in [0, 63]` of the bit-packed lower stream.
+pub fn (ef &EliasFano) low_bits() int {
+	return if ef.is_initialized() { ef.low_bits_ } else { 0 }
+}
+
+// byte_len returns the total backing heap footprint in bytes (lower stream +
+// high-bits words and prefix popcount table).
+pub fn (ef &EliasFano) byte_len() int {
+	if !ef.is_initialized() || ef.count == 0 {
+		return 0
+	}
+	low_bytes := ef.low_word_count * int(sizeof(u64))
+	high_words := (ef.high_len - 1) / 64 + 1
+	high_bytes := high_words * int(sizeof(u64)) + (high_words + 1) * int(sizeof(int))
+	return low_bytes + high_bytes
+}
+
+// bits_per_element returns total backing bits per indexed element (0.0 if empty).
+pub fn (ef &EliasFano) bits_per_element() f64 {
+	if !ef.is_initialized() || ef.count == 0 {
+		return 0.0
+	}
+	return f64(ef.byte_len()) * 8.0 / f64(ef.count)
+}
+
+// at decodes and returns the element at `index in [0, len())` in O(log W).
+// Fails with `err_uninitialized` or `err_out_of_bounds`.
+pub fn (ef &EliasFano) at(index int) !u64 {
+	if !ef.is_initialized() {
+		return errors.new_literal(err_uninitialized, .invalid_input, 'elias_fano is uninitialized')
+	}
+	if index < 0 || index >= ef.count {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'elias_fano index out of bounds')
+	}
+	pos := ef.high_sel.select(index) or {
+		return errors.new_literal(err_out_of_bounds, .invalid_input, 'elias_fano select failed')
+	}
+	hi := u64(pos - index)
+	lo := ef.read_low(index)
+	return (hi << u64(ef.low_bits_)) | lo
+}
+
+// lower_bound returns the smallest index `i in [0, len]` with `items[i] >= x`
+// (exact parity with `SortedView[u64].lower_bound(x)`). Returns 0 on empty/zero value.
+pub fn (ef &EliasFano) lower_bound(x u64) int {
+	if !ef.is_initialized() || ef.count == 0 {
+		return 0
+	}
+	if x <= ef.min_val {
+		return 0
+	}
+	if x > ef.max_val {
+		return ef.count
+	}
+	x_hi := int(x >> u64(ef.low_bits_))
+	x_lo := x & ef.low_mask
+	start_pos := if x_hi == 0 {
+		0
+	} else {
+		(ef.high_sel.select_zero(x_hi - 1) or { return ef.count }) + 1
+	}
+	end_pos := if x_hi < ef.max_hi {
+		ef.high_sel.select_zero(x_hi) or { ef.high_len }
+	} else {
+		ef.high_len
+	}
+	idx := start_pos - x_hi
+	bucket_len := end_pos - start_pos
+	if bucket_len <= 0 || ef.low_bits_ == 0 {
+		return idx
+	}
+	if bucket_len <= elias_fano_linear_bucket_cutoff {
+		for j := 0; j < bucket_len; j++ {
+			if ef.read_low(idx + j) >= x_lo {
+				return idx + j
+			}
+		}
+		return idx + bucket_len
+	}
+	mut lo := 0
+	mut hi := bucket_len
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if ef.read_low(idx + mid) < x_lo {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return idx + lo
+}
+
+// rank returns the count of indexed elements strictly less than `x`
+// (half-open `[0, x)` convention, equal to `lower_bound(x)`).
+pub fn (ef &EliasFano) rank(x u64) int {
+	return ef.lower_bound(x)
+}
+
+// next_geq returns the smallest index and value with `value >= x`, or `none`
+// if `ef` is uninitialized, empty, or `x > max_value`.
+pub fn (ef &EliasFano) next_geq(x u64) ?EliasFanoMatch {
+	if !ef.is_initialized() || ef.count == 0 || x > ef.max_val {
+		return none
+	}
+	idx := ef.lower_bound(x)
+	if idx >= ef.count {
+		return none
+	}
+	val := ef.at(idx) or {
+		errors.destroy_error(err)
+		return none
+	}
+	return EliasFanoMatch{
+		index: idx
+		value: val
+	}
+}
+
+// contains reports whether `x` appears in the indexed sequence.
+pub fn (ef &EliasFano) contains(x u64) bool {
+	if m := ef.next_geq(x) {
+		return m.value == x
+	}
+	return false
+}
+
+// destroy frees owned buffers idempotently.
+pub fn (mut ef EliasFano) destroy() {
+	if ef.low_words != unsafe { nil } {
+		unsafe { free(ef.low_words) }
+		ef.low_words = unsafe { nil }
+	}
+	ef.high_sel.destroy()
+	ef.low_word_count = 0
+	ef.low_bits_ = 0
+	ef.low_mask = 0
+	ef.high_len = 0
+	ef.max_hi = 0
+	ef.min_val = 0
+	ef.max_val = 0
+	ef.count = 0
+	ef.initialized = false
 }

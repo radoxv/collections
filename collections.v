@@ -8,10 +8,14 @@ import base.errors
 import base.resources
 
 // version is the current library release version matching v.mod.
-pub const version = '0.1.1'
+pub const version = '0.2.0'
 
 // small_vec_inline_cap is the maximum inline capacity supported by SmallVec[T].
 pub const small_vec_inline_cap = 8
+
+// radix_sort_insertion_cutoff is the element threshold at or below which LSD
+// radix sort switches to stable insertion sort (0 scratch writes, 0 heap allocations).
+pub const radix_sort_insertion_cutoff = 96
 
 // Local stable error codes for root module collections (20000..20099).
 pub const err_invalid_config = 20001
@@ -1100,4 +1104,362 @@ pub fn (mut m FlatMap[K, V]) destroy() {
 	m.count = 0
 	m.max_cap_ = 0
 	m.initialized = false
+}
+
+// ============================================================================
+// Stable 8-bit LSD Radix Sort (Zero Heap Allocations)
+// ============================================================================
+
+// RadixEntryU32 pairs a u32 sort key with a caller-supplied ordinal/index to
+// support stable indirect sorting and explicit stability verification.
+pub struct RadixEntryU32 {
+pub:
+	key   u32
+	index int
+}
+
+// RadixEntryU64 pairs a u64 sort key with a caller-supplied ordinal/index to
+// support stable indirect sorting and explicit stability verification.
+pub struct RadixEntryU64 {
+pub:
+	key   u64
+	index int
+}
+
+fn slices_overlap_bytes(a voidptr, a_bytes u64, b voidptr, b_bytes u64) bool {
+	if a_bytes == 0 || b_bytes == 0 || a == unsafe { nil } || b == unsafe { nil } {
+		return false
+	}
+	sa := u64(a)
+	sb := u64(b)
+	if sa <= sb {
+		return sb - sa < a_bytes
+	}
+	return sa - sb < b_bytes
+}
+
+fn check_radix_buffers(data_ptr voidptr, data_len int, scratch_ptr voidptr, scratch_len int, elem_size u64) ! {
+	if scratch_len < data_len {
+		return errors.new_literal(err_buffer_too_small, .invalid_input, 'radix sort scratch buffer too small')
+	}
+	if data_len <= 0 {
+		return
+	}
+	a_bytes := memory.checked_mul_u64(u64(data_len), elem_size) or {
+		return translate_alloc_error(err)
+	}
+	b_bytes := memory.checked_mul_u64(u64(scratch_len), elem_size) or {
+		return translate_alloc_error(err)
+	}
+	if slices_overlap_bytes(data_ptr, a_bytes, scratch_ptr, b_bytes) {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'radix sort data and scratch buffers must not overlap')
+	}
+}
+
+fn insertion_sort_u32(mut data []u32) {
+	for i := 1; i < data.len; i++ {
+		key := data[i]
+		mut j := i - 1
+		for j >= 0 && data[j] > key {
+			data[j + 1] = data[j]
+			j--
+		}
+		data[j + 1] = key
+	}
+}
+
+fn insertion_sort_u64(mut data []u64) {
+	for i := 1; i < data.len; i++ {
+		key := data[i]
+		mut j := i - 1
+		for j >= 0 && data[j] > key {
+			data[j + 1] = data[j]
+			j--
+		}
+		data[j + 1] = key
+	}
+}
+
+fn insertion_sort_entries_u32(mut data []RadixEntryU32) {
+	for i := 1; i < data.len; i++ {
+		cur := data[i]
+		mut j := i - 1
+		for j >= 0 && data[j].key > cur.key {
+			data[j + 1] = data[j]
+			j--
+		}
+		data[j + 1] = cur
+	}
+}
+
+fn insertion_sort_entries_u64(mut data []RadixEntryU64) {
+	for i := 1; i < data.len; i++ {
+		cur := data[i]
+		mut j := i - 1
+		for j >= 0 && data[j].key > cur.key {
+			data[j + 1] = data[j]
+			j--
+		}
+		data[j + 1] = cur
+	}
+}
+
+// radix_sort_u32_into stably sorts data in ascending order using an 8-bit LSD
+// radix sort and caller-supplied scratch (0 heap allocations).
+// Skips constant byte passes and restores data if the executed pass count is odd.
+// Fails atomically with err_buffer_too_small if scratch.len < data.len, or
+// err_invalid_config if data and scratch overlap.
+pub fn radix_sort_u32_into(mut data []u32, mut scratch []u32) ! {
+	n := data.len
+	check_radix_buffers(data.data, n, scratch.data, scratch.len, u64(sizeof(u32)))!
+	if n <= 1 {
+		return
+	}
+	if n <= radix_sort_insertion_cutoff {
+		insertion_sort_u32(mut data)
+		return
+	}
+	mut hist := [1024]int{}
+	for i := 0; i < n; i++ {
+		v := data[i]
+		hist[int(v & u32(0xff))]++
+		hist[256 + int((v >> 8) & u32(0xff))]++
+		hist[512 + int((v >> 16) & u32(0xff))]++
+		hist[768 + int((v >> 24) & u32(0xff))]++
+	}
+	first := data[0]
+	mut passes_done := 0
+	for p in 0 .. 4 {
+		base := p * 256
+		shift := u32(p * 8)
+		first_digit := int((first >> shift) & u32(0xff))
+		if hist[base + first_digit] == n {
+			continue
+		}
+		mut sum := 0
+		for b in 0 .. 256 {
+			c := hist[base + b]
+			hist[base + b] = sum
+			sum += c
+		}
+		if (passes_done & 1) == 0 {
+			for i := 0; i < n; i++ {
+				v := data[i]
+				d := base + int((v >> shift) & u32(0xff))
+				pos := hist[d]
+				scratch[pos] = v
+				hist[d] = pos + 1
+			}
+		} else {
+			for i := 0; i < n; i++ {
+				v := scratch[i]
+				d := base + int((v >> shift) & u32(0xff))
+				pos := hist[d]
+				data[pos] = v
+				hist[d] = pos + 1
+			}
+		}
+		passes_done++
+	}
+	if (passes_done & 1) == 1 {
+		for i := 0; i < n; i++ {
+			data[i] = scratch[i]
+		}
+	}
+}
+
+// radix_sort_u64_into stably sorts data in ascending order using an 8-bit LSD
+// radix sort and caller-supplied scratch (0 heap allocations).
+// Skips constant byte passes and restores data if the executed pass count is odd.
+// Fails atomically with err_buffer_too_small if scratch.len < data.len, or
+// err_invalid_config if data and scratch overlap.
+pub fn radix_sort_u64_into(mut data []u64, mut scratch []u64) ! {
+	n := data.len
+	check_radix_buffers(data.data, n, scratch.data, scratch.len, u64(sizeof(u64)))!
+	if n <= 1 {
+		return
+	}
+	if n <= radix_sort_insertion_cutoff {
+		insertion_sort_u64(mut data)
+		return
+	}
+	mut hist := [2048]int{}
+	for i := 0; i < n; i++ {
+		v := data[i]
+		hist[int(v & u64(0xff))]++
+		hist[256 + int((v >> 8) & u64(0xff))]++
+		hist[512 + int((v >> 16) & u64(0xff))]++
+		hist[768 + int((v >> 24) & u64(0xff))]++
+		hist[1024 + int((v >> 32) & u64(0xff))]++
+		hist[1280 + int((v >> 40) & u64(0xff))]++
+		hist[1536 + int((v >> 48) & u64(0xff))]++
+		hist[1792 + int((v >> 56) & u64(0xff))]++
+	}
+	first := data[0]
+	mut passes_done := 0
+	for p in 0 .. 8 {
+		base := p * 256
+		shift := u64(p * 8)
+		first_digit := int((first >> shift) & u64(0xff))
+		if hist[base + first_digit] == n {
+			continue
+		}
+		mut sum := 0
+		for b in 0 .. 256 {
+			c := hist[base + b]
+			hist[base + b] = sum
+			sum += c
+		}
+		if (passes_done & 1) == 0 {
+			for i := 0; i < n; i++ {
+				v := data[i]
+				d := base + int((v >> shift) & u64(0xff))
+				pos := hist[d]
+				scratch[pos] = v
+				hist[d] = pos + 1
+			}
+		} else {
+			for i := 0; i < n; i++ {
+				v := scratch[i]
+				d := base + int((v >> shift) & u64(0xff))
+				pos := hist[d]
+				data[pos] = v
+				hist[d] = pos + 1
+			}
+		}
+		passes_done++
+	}
+	if (passes_done & 1) == 1 {
+		for i := 0; i < n; i++ {
+			data[i] = scratch[i]
+		}
+	}
+}
+
+// radix_sort_entries_u32_into stably sorts key+index pairs by ascending key
+// using an 8-bit LSD radix sort (0 heap allocations). Preserves relative order
+// of equal keys across all combinations of skipped constant digits.
+pub fn radix_sort_entries_u32_into(mut data []RadixEntryU32, mut scratch []RadixEntryU32) ! {
+	n := data.len
+	check_radix_buffers(data.data, n, scratch.data, scratch.len, u64(sizeof(RadixEntryU32)))!
+	if n <= 1 {
+		return
+	}
+	if n <= radix_sort_insertion_cutoff {
+		insertion_sort_entries_u32(mut data)
+		return
+	}
+	mut hist := [1024]int{}
+	for i := 0; i < n; i++ {
+		v := data[i].key
+		hist[int(v & u32(0xff))]++
+		hist[256 + int((v >> 8) & u32(0xff))]++
+		hist[512 + int((v >> 16) & u32(0xff))]++
+		hist[768 + int((v >> 24) & u32(0xff))]++
+	}
+	first := data[0].key
+	mut passes_done := 0
+	for p in 0 .. 4 {
+		base := p * 256
+		shift := u32(p * 8)
+		first_digit := int((first >> shift) & u32(0xff))
+		if hist[base + first_digit] == n {
+			continue
+		}
+		mut sum := 0
+		for b in 0 .. 256 {
+			c := hist[base + b]
+			hist[base + b] = sum
+			sum += c
+		}
+		if (passes_done & 1) == 0 {
+			for i := 0; i < n; i++ {
+				e := data[i]
+				d := base + int((e.key >> shift) & u32(0xff))
+				pos := hist[d]
+				scratch[pos] = e
+				hist[d] = pos + 1
+			}
+		} else {
+			for i := 0; i < n; i++ {
+				e := scratch[i]
+				d := base + int((e.key >> shift) & u32(0xff))
+				pos := hist[d]
+				data[pos] = e
+				hist[d] = pos + 1
+			}
+		}
+		passes_done++
+	}
+	if (passes_done & 1) == 1 {
+		for i := 0; i < n; i++ {
+			data[i] = scratch[i]
+		}
+	}
+}
+
+// radix_sort_entries_u64_into stably sorts key+index pairs by ascending key
+// using an 8-bit LSD radix sort (0 heap allocations). Preserves relative order
+// of equal keys across all combinations of skipped constant digits.
+pub fn radix_sort_entries_u64_into(mut data []RadixEntryU64, mut scratch []RadixEntryU64) ! {
+	n := data.len
+	check_radix_buffers(data.data, n, scratch.data, scratch.len, u64(sizeof(RadixEntryU64)))!
+	if n <= 1 {
+		return
+	}
+	if n <= radix_sort_insertion_cutoff {
+		insertion_sort_entries_u64(mut data)
+		return
+	}
+	mut hist := [2048]int{}
+	for i := 0; i < n; i++ {
+		v := data[i].key
+		hist[int(v & u64(0xff))]++
+		hist[256 + int((v >> 8) & u64(0xff))]++
+		hist[512 + int((v >> 16) & u64(0xff))]++
+		hist[768 + int((v >> 24) & u64(0xff))]++
+		hist[1024 + int((v >> 32) & u64(0xff))]++
+		hist[1280 + int((v >> 40) & u64(0xff))]++
+		hist[1536 + int((v >> 48) & u64(0xff))]++
+		hist[1792 + int((v >> 56) & u64(0xff))]++
+	}
+	first := data[0].key
+	mut passes_done := 0
+	for p in 0 .. 8 {
+		base := p * 256
+		shift := u64(p * 8)
+		first_digit := int((first >> shift) & u64(0xff))
+		if hist[base + first_digit] == n {
+			continue
+		}
+		mut sum := 0
+		for b in 0 .. 256 {
+			c := hist[base + b]
+			hist[base + b] = sum
+			sum += c
+		}
+		if (passes_done & 1) == 0 {
+			for i := 0; i < n; i++ {
+				e := data[i]
+				d := base + int((e.key >> shift) & u64(0xff))
+				pos := hist[d]
+				scratch[pos] = e
+				hist[d] = pos + 1
+			}
+		} else {
+			for i := 0; i < n; i++ {
+				e := scratch[i]
+				d := base + int((e.key >> shift) & u64(0xff))
+				pos := hist[d]
+				data[pos] = e
+				hist[d] = pos + 1
+			}
+		}
+		passes_done++
+	}
+	if (passes_done & 1) == 1 {
+		for i := 0; i < n; i++ {
+			data[i] = scratch[i]
+		}
+	}
 }

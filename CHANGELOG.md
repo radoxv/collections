@@ -4,9 +4,14 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
-- Enable `vlint` 0.3.2 rules (`ffi-win-proto-conflict`, `mem-vlib-log-leak`) in `vlint.toml` and link `upstream-v.md` and Assertide in `AGENTS.md`.
-- Adopt the `vlint` v2 policy and inherit schema-aware linter selection from the shared CI workflow.
-- Pin `radoxv/base` to `v0.2.2` in CI and enable all 66 `vlint` 0.3.1 rules.
+## 0.2.0
+
+- `collections.bitset` & `collections.search`: add adaptive exponential+binary galloping intersection to Roaring `Bitmap.intersection` (array-by-array and skewed container-key matching) and zero-allocation `SortedView[T].intersect_into` (`err_buffer_too_small = 21107`), plus `SelectIndex.total_zeros()` and `SelectIndex.select_zero(k)`.
+- `collections.tree`: add monotonic mutation versioning (`ver &u64`, `version() u64`) to `RadixTree[V]` and zero-allocation compressed-edge `RadixCursor[V]` (`cursor()`, `RadixStep`, `step_byte`, `step_bytes`, `step_prefix`, `child_count`, `child_byte`, `child_cursor`, `prune_subtree`, `reset`, `err_out_of_bounds = 20511`) with fail-closed `err_iterator_invalidated`.
+- `collections.probability`: add static deterministic 3-wise `BinaryFuse8` and `BinaryFuse16` filters (`BinaryFuseConfig`, explicit `DuplicatePolicy` `.reject`/`.deduplicate`, bounded `max_build_retries`, `err_build_failed = 20805`, `err_duplicate_key = 20806`) with guaranteed zero false negatives and idempotent `destroy()`.
+- `collections.search`: add compressed monotone `u64` `EliasFano` index (`new_elias_fano`, `at`, `lower_bound`, `rank`, `next_geq`, `contains`, `byte_len`, `bits_per_element`) reusing `collections.bitset.SelectIndex` with exact handling of empty inputs, duplicates, all-zero lists, and inclusive `max_u64`.
+- `collections`: add zero-allocation stable 8-bit LSD radix sort (`radix_sort_u32_into`, `radix_sort_u64_into`, `radix_sort_entries_u32_into`, `radix_sort_entries_u64_into`, `RadixEntryU32`, `RadixEntryU64`, `radix_sort_insertion_cutoff = 96`) with constant-digit skipping, exact odd/even ping-pong parity handling, atomic `err_buffer_too_small`, and aliasing rejection.
+- CI & release: enable `attach_drift_evidence: true` in `.github/workflows/release.yml`, update CI `v_deps` to `radoxv/base@v0.2.4` and `radoxv/memory@v0.2.0`, adopt `vlint` v2 policy with updated rules in `vlint.toml`, and link `upstream-v.md` and Assertide in `AGENTS.md`.
 
 ## 0.1.1 — 2026-12-11
 

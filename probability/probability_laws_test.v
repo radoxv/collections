@@ -234,3 +234,74 @@ fn test_law_cuckoo_zero_fn_and_rollback_identity() ! {
 		assert cf.maybe_contains(key)
 	}
 }
+
+fn check_binary_fuse_size_law(n int, s_idx int) ! {
+	mut present := []u64{cap: n}
+	defer {
+		unsafe { present.free() }
+	}
+	for i in 0 .. n {
+		// Strictly odd keys (LSB == 1) so even probe keys are mathematically disjoint.
+		present << (u64(i) * u64(0x9e3779b97f4a7c14) + u64(1)) | u64(1)
+	}
+	seed := hash.HashSeed{
+		k0: u64(0xa100 + s_idx * 17)
+		k1: u64(0xb200 + s_idx * 31)
+	}
+	mut f8 := new_binary_fuse8(present, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 64
+		duplicate_policy:  .reject
+	})!
+	defer {
+		f8.destroy()
+	}
+	mut f16 := new_binary_fuse16(present, BinaryFuseConfig{
+		seed:              seed
+		max_build_retries: 64
+		duplicate_policy:  .reject
+	})!
+	defer {
+		f16.destroy()
+	}
+
+	assert f8.len() == n
+	assert f16.len() == n
+	for k in present {
+		assert f8.maybe_contains(k)
+		assert f16.maybe_contains(k)
+	}
+	if n == 4096 {
+		// Verify compact footprint (~10-12 bits/key at n=4096, << Bloom's 14.4+ at 1% FP)
+		assert f8.bits_per_key() < 12.0
+		assert f16.bits_per_key() < 24.0
+
+		// Disjoint absent corpus: even keys strictly disjoint from odd present keys.
+		mut fp8 := 0
+		mut fp16 := 0
+		probes := 20000
+		for j in 0 .. probes {
+			absent := u64(j) * u64(2) + u64(2)
+			if f8.maybe_contains(absent) {
+				fp8++
+			}
+			if f16.maybe_contains(absent) {
+				fp16++
+			}
+		}
+		// Expected fp8 ~ 20000/256 = 78.1 (std ~ 8.8); 5-sigma band [20, 160].
+		assert fp8 >= 20 && fp8 <= 160
+		// Expected fp16 ~ 20000/65536 = 0.305; <= 10 is >10-sigma safe.
+		assert fp16 <= 10
+	}
+}
+
+fn test_law_binary_fuse_zero_fn_and_fp_envelope() ! {
+	sizes := [1, 2, 7, 32, 256, 4096]
+	defer {
+		unsafe { sizes.free() }
+	}
+	for s_idx, n in sizes {
+		check_binary_fuse_size_law(n, s_idx)!
+	}
+}

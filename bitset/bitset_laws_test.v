@@ -248,8 +248,157 @@ fn test_law_rank_select_galois_inverse() ! {
 		}
 		assert sel.select(total) == none
 
+		// Galois inverse for zeros: (select_zero(k) - rank(select_zero(k))) == k and bit == false.
+		total_z := sel.total_zeros()
+		assert total_z == u - total
+		for k in 0 .. total_z {
+			idx := sel.select_zero(k) or {
+				assert false
+				return
+			}
+			assert_bs_test_eq(&bs, idx, false)!
+			assert idx - rk.rank(idx)! == k
+		}
+		assert sel.select_zero(total_z) == none
+
 		sel.destroy()
 		rk.destroy()
 		bs.destroy()
+	}
+}
+
+fn linear_merge_oracle_u16(a []u16, b []u16, mut out []u16) int {
+	mut ia := 0
+	mut ib := 0
+	mut n := 0
+	for ia < a.len && ib < b.len {
+		if a[ia] == b[ib] {
+			out[n] = a[ia]
+			n++
+			ia++
+			ib++
+		} else if a[ia] < b[ib] {
+			ia++
+		} else {
+			ib++
+		}
+	}
+	return n
+}
+
+fn bm_law_add(mut bm Bitmap, id u32) ! {
+	_ = bm.add(id)!
+}
+
+fn check_galloping_ratio_case(small_card int, large_card int, overlap_mode int, seed u64) ! {
+	mut rng := LawRng{
+		state: seed
+	}
+	mut a_bm := new_bitmap(BitmapConfig{ max_containers: 4 })!
+	defer {
+		a_bm.destroy()
+	}
+	mut b_bm := new_bitmap(BitmapConfig{ max_containers: 4 })!
+	defer {
+		b_bm.destroy()
+	}
+	mut a_arr := []u16{cap: small_card}
+	mut b_arr := []u16{cap: large_card}
+	defer {
+		unsafe {
+			a_arr.free()
+			b_arr.free()
+		}
+	}
+
+	// Build strictly increasing large array in [0, 65535].
+	stride_b := if large_card > 1 { 65535 / (large_card - 1) } else { 1 }
+	for i in 0 .. large_card {
+		mut v := u16(i * stride_b)
+		if i == large_card - 1 && large_card > 1 && rng.next_int(2) == 0 {
+			v = u16(65535)
+		}
+		if b_arr.len == 0 || v > b_arr[b_arr.len - 1] {
+			b_arr << v
+			bm_law_add(mut b_bm, u32(v))!
+		}
+	}
+	if overlap_mode == 0 {
+		// 0% overlap: pick values strictly between elements of b_arr.
+		for i := 0; i + 1 < b_arr.len && a_arr.len < small_card; i++ {
+			if b_arr[i + 1] > b_arr[i] + 1 {
+				v := u16(b_arr[i] + 1)
+				a_arr << v
+				bm_law_add(mut a_bm, u32(v))!
+			}
+		}
+	} else if overlap_mode == 1 {
+		// ~10% overlap + misses
+		step := if b_arr.len >= small_card && small_card > 0 { b_arr.len / small_card } else { 1 }
+		for i := 0; i < small_card && i * step < b_arr.len; i++ {
+			base_v := b_arr[i * step]
+			v := if i % 10 == 0 || base_v == 65535 { base_v } else { u16(base_v + 1) }
+			if a_arr.len == 0 || v > a_arr[a_arr.len - 1] {
+				a_arr << v
+				bm_law_add(mut a_bm, u32(v))!
+			}
+		}
+	} else {
+		// 100% overlap: exact subset of b_arr
+		step := if b_arr.len >= small_card && small_card > 0 { b_arr.len / small_card } else { 1 }
+		for i := 0; i < small_card && i * step < b_arr.len; i++ {
+			v := b_arr[i * step]
+			if a_arr.len == 0 || v > a_arr[a_arr.len - 1] {
+				a_arr << v
+				bm_law_add(mut a_bm, u32(v))!
+			}
+		}
+	}
+
+	mut exp := []u16{len: a_arr.len + 1}
+	defer {
+		unsafe { exp.free() }
+	}
+	exp_len := linear_merge_oracle_u16(a_arr, b_arr, mut exp)
+
+	mut inter_ab := a_bm.intersection(&b_bm)!
+	defer {
+		inter_ab.destroy()
+	}
+	mut inter_ba := b_bm.intersection(&a_bm)!
+	defer {
+		inter_ba.destroy()
+	}
+	assert inter_ab.is_canonical()
+	assert inter_ba.is_canonical()
+	assert inter_ab.equals(&inter_ba)
+	assert int(inter_ab.cardinality()) == exp_len
+
+	mut it := inter_ab.iter()
+	for i in 0 .. exp_len {
+		got := it.next() or {
+			assert false
+			return
+		}
+		assert got == u32(exp[i])
+	}
+	assert it.next() == none
+}
+
+fn test_law_galloping_intersection_linear_oracle() ! {
+	// Ratios 1, 8, 64, 512 and edge cardinalities 1..4096 across 0%, 10%, 100% overlap.
+	small_cards := [1, 4, 8, 64, 512, 4096]
+	large_cards := [1, 512, 4096, 4096, 4096, 4096]
+	defer {
+		unsafe {
+			small_cards.free()
+			large_cards.free()
+		}
+	}
+	for idx in 0 .. small_cards.len {
+		for mode in 0 .. 3 {
+			check_galloping_ratio_case(small_cards[idx], large_cards[idx], mode, u64(0x77001 +
+				idx * 31 + mode * 7))!
+		}
 	}
 }

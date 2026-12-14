@@ -1,13 +1,13 @@
 # Behaviour Contracts and DRIFT Assurance
 
 DRIFT schema `0.3` is the sole authoritative source for approved behavioural
-contracts (pinned CLI `0.14.1`, pinned source revision in `tools/drift/revision`).
+contracts (pinned CLI in `tools/drift/cli-version`, pinned source revision in `tools/drift/revision`).
 `README.md` and `docs/modules/*.md` explain the API; they never override
 approved contracts.
 
-## Contract Plan (12 Modules / 120 Cases)
+## Contract Plan (12 Modules / 131 Cases)
 
-All 12 contracts (10 cases each) use the typed `collections-api@1` profile
+All 12 contracts (131 total cases) use the typed `collections-api@1` profile
 (`.drift/profiles/collections-api@1.toml`), where:
 - Every case has explicit `when.*` inputs and its exact step-by-step scenario
   documented in the registry below (DRIFT 0.3 canonical TOML forbids inline `#`
@@ -21,20 +21,20 @@ All 12 contracts (10 cases each) use the typed `collections-api@1` profile
 
 | Contract file | Module | Code binding | Cases |
 |---|---|---|---:|
-| `.drift/contracts/collections-core.toml` | `collections` | `collections.v`, `collections_test.v`, `collections_laws_test.v` | 10 |
+| `.drift/contracts/collections-core.toml` | `collections` | `collections.v`, `collections_test.v`, `collections_laws_test.v` | 12 |
 | `.drift/contracts/collections-slots.toml` | `collections.slots` | `slots/**` | 10 |
 | `.drift/contracts/collections-queue.toml` | `collections.queue` | `queue/**` | 10 |
 | `.drift/contracts/collections-bitset.toml` | `collections.bitset` | `bitset/**` | 10 |
 | `.drift/contracts/collections-hash.toml` | `collections.hash` | `hash/**` | 10 |
-| `.drift/contracts/collections-tree.toml` | `collections.tree` | `tree/**` | 10 |
+| `.drift/contracts/collections-tree.toml` | `collections.tree` | `tree/**` | 12 |
 | `.drift/contracts/collections-cache.toml` | `collections.cache` | `cache/**` | 10 |
 | `.drift/contracts/collections-text.toml` | `collections.text` | `text/**` | 10 |
-| `.drift/contracts/collections-probability.toml` | `collections.probability` | `probability/**` | 10 |
+| `.drift/contracts/collections-probability.toml` | `collections.probability` | `probability/**` | 13 |
 | `.drift/contracts/collections-persistent.toml` | `collections.persistent` | `persistent/**` | 10 |
 | `.drift/contracts/collections-spatial.toml` | `collections.spatial` | `spatial/**` | 10 |
-| `.drift/contracts/collections-search.toml` | `collections.search` | `search/**` | 10 |
+| `.drift/contracts/collections-search.toml` | `collections.search` | `search/**` | 14 |
 
-## Case Scenario Registry (120 Cases)
+## Case Scenario Registry (131 Cases)
 
 
 ### `collections-bitset`
@@ -75,6 +75,8 @@ All 12 contracts (10 cases each) use the typed `collections-api@1` profile
 - **`deque-invalid-config-rejected`:** DequeConfig{ initial_cap: 8, max_cap: 4 } fails closed with err_invalid_config (20001).
 - **`flat-map-sorted-and-duplicate-rejected`:** FlatMap(cap=8); insert keys [30, 10, 20] (values = k*10), insert duplicate key 10 fails 20005 leaving sorted keys [10, 20, 30].
 - **`flat-map-replace-and-remove`:** FlatMap seeded with keys samples=[10, 20, 30] (values=[100, 200, 300]); replace(key=20, new_val=250) returns old 200 (int_output), remove(20) returns 250 (int_secondary), remaining sorted keys=[10, 30].
+- **`radix-sort-stability-odd-parity-and-constant-skip`:** radix_sort_entries_u32_into on small batch [30,10,20,10,30] preserves key order and ascending original indices (bool_output=true); radix_sort_entries_u64_into on n=128 (> cutoff) with 1 active byte pass (odd ping-pong parity) copies back into data stably (bool_secondary=true, int_output=128).
+- **`radix-sort-buffer-too-small-atomic`:** radix_sort_u32_into on [30,10,20] with scratch len=2 ([88,99]) fails err_buffer_too_small (20009) leaving both data and scratch intact ([30,10,20,88,99]); aliased data/scratch fails err_invalid_config (20001, bool_output=true).
 
 ### `collections-hash`
 
@@ -114,6 +116,9 @@ All 12 contracts (10 cases each) use the typed `collections-api@1` profile
 - **`hll-incompatible-precision-merge-rejected`:** Hll.merge with precision=8 vs precision=10 fails closed with err_incompatible_params (20803).
 - **`cuckoo-insert-contains-and-remove`:** CuckooFilter(buckets=16, size=4, fp=16, kicks=32); insert [10, 20, 30], remove 20 (returns true -> bool_secondary), maybe_contains(20)==false (bool_output), len==2.
 - **`cuckoo-saturation-reverse-log-rollback`:** CuckooFilter(buckets=2, size=2, fp=8, kicks=8 -> cap=4); fill all 4 slots, snapshot raw bucket fingerprints, call try_insert on saturated filter -> returns false (bool_output=false) with bit-for-bit identical pre/post bucket image (bool_secondary=true) and len==4.
+- **`binary-fuse-zero-fn-and-deduplicate`:** BinaryFuse8 and BinaryFuse16 built over [50, 10, 50, 20, 10, 30] with DuplicatePolicy.deduplicate; both encode 4 unique keys (int_output=4) with 0 false negatives across every input key (bool_output=true, bool_secondary=true).
+- **`binary-fuse-duplicate-rejected`:** BinaryFuse8 built over [50, 10, 50, 20] with DuplicatePolicy.reject fails closed with err_duplicate_key (20806, conflict).
+- **`binary-fuse-retry-exhaustion-and-recovery`:** deterministic peeling-cycle seed (n=12, k0=5) with max_build_retries=1 fails closed with err_build_failed (20805, limit_exceeded); same keys and seed with max_build_retries=16 succeed with 0 false negatives (bool_output=true, int_output=12).
 
 ### `collections-queue`
 
@@ -140,6 +145,10 @@ All 12 contracts (10 cases each) use the typed `collections-api@1` profile
 - **`prefix-index-byte-lex-range`:** PrefixIndex(["APP", "app", "apple", "boat"]) under .byte_lex; prefix("app") returns exact range [1, 3) (int_output=1, int_secondary=3).
 - **`prefix-index-ascii-ci-range`:** PrefixIndex(["APP", "app", "apple", "boat"]) under .ascii_ci; prefix("app") returns exact range [0, 3) (int_output=0, int_secondary=3).
 - **`prefix-index-invalid-utf8-rejected`:** new_prefix_index containing invalid UTF-8 bytes [0xFF, 0x80] fails closed with err_invalid_utf8 (21105).
+- **`sorted-view-galloping-intersect-parity`:** SortedView([1, 10, 10, 500]) intersected into pre-sized dst against 512-element skewed view (ratio 128) via adaptive galloping returns 3 matching elements [10, 10, 500] (int_output=3, int_secondary=10, int_tertiary=500).
+- **`sorted-view-intersect-buffer-too-small-atomic`:** skewed SortedView.intersect_into with dst len=2 (sentinel 91) fails err_buffer_too_small (21107) leaving all dst elements untouched (bool_output=true).
+- **`elias-fano-monotone-duplicates-and-max-u64`:** EliasFano over [0, 0, 10, 20, 20, 20, 500] and [0, max_u64] matches exact at(i) (bool_output=true), next_geq(20) returns smallest index 3 and value 20 (int_output=3, int_secondary=20, int_tertiary=7).
+- **`elias-fano-unsorted-and-zero-value-rejected`:** new_elias_fano([10, 5, 20]) fails err_not_sorted (21103); zero-value EliasFano{}.at(0) fails err_uninitialized (21102, bool_output=true).
 
 ### `collections-slots`
 
@@ -192,14 +201,17 @@ All 12 contracts (10 cases each) use the typed `collections-api@1` profile
 - **`interval-tree-duplicate-endpoints-and-double-remove`:** IntervalTree inserts duplicate endpoints [10, 20)->1, [10, 20)->2, touching [20, 30)->3; query [12, 18) matches 2; remove id1 -> query matches [2]; second remove(id1) fails 20505.
 - **`heap-priority-order-replace-and-cap`:** Min-Heap(initial_cap=2, max_cap=4); push [30, 10, 40, 20], 5th push(50) fails 20503; replace_top(int_extra=15) returns old top 10; pop all yields [15, 20, 30, 40].
 - **`heap-replace-top-empty-rejected`:** Heap.replace_top(5) on empty heap fails closed with err_empty (20508).
+- **`radix-cursor-compressed-edge-and-prune`:** RadixTree with ("/api/v1", 100), ("/api/v1/users", 200), ("/api/v2/items", 300); stepping 1 byte into compressed edge "/api/v" reports mid-edge no-value (bool_output=false) and prefix_count=3 (int_output); pruning child 0 yields child_count=0 (int_tertiary) while sibling child 1 steps "/items" to 300 (int_secondary).
+- **`radix-cursor-invalidated-after-mutation`:** RadixCursor stepped to "/api/v1" reads value 100 (int_output); after rt.set("/api/v1", 999), subsequent step_byte fails closed with err_iterator_invalidated (20507, conflict).
 
 
 ## Governance Rules
 
 - All 12 contracts in `.drift/contracts/collections-*.toml` and `.drift/config.toml`
-  are owner-approved (`12/12 green, 12/12 current`) and verified via
-  `make drift-check` and `make drift-gate` (release qualification uses
-  `bash tools/drift/run-drift.sh release` per `docs/governance.md`).
+  are owner-governed; every changed contract must receive explicit owner
+  `drift approve` before release qualification (`make drift-check`,
+  `make drift-gate`, and `bash tools/drift/run-drift.sh release` per
+  `docs/governance.md`).
 - **Owner-only approval:** agents never execute `drift approve` on behalf of
   the owner, never fabricate `tools/drift/cli.sha256`, and never emit fake
   event shards or receipts.
