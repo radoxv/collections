@@ -3,7 +3,7 @@
 `import collections.tree`
 
 In-memory ordered trees and heaps: `BTree[K, V]`, path-compressed
-`RadixTree[V]`, augmented `IntervalTree[T]`, and binary `Heap[T]`. On-disk
+`RadixTree[V]`, Adaptive Radix Tree `Art[V]`, augmented `IntervalTree[T]`, and binary `Heap[T]`. On-disk
 B+trees belong in downstream storage adapters. Runtime dependencies:
 `collections`, `memory`, `base.errors`.
 
@@ -13,14 +13,14 @@ B+trees belong in downstream storage adapters. Runtime dependencies:
 |---|---|---|---|
 | `err_invalid_config` | `20501` | `.invalid_input` | Invalid B-tree degree (`< 2`), non-positive limits, or nil comparator |
 | `err_uninitialized` | `20502` | `.invalid_input` | Operation called on zero-value or destroyed tree/heap |
-| `err_full` | `20503` | `.limit_exceeded` | Insertion exceeded explicit `max_entries` / `max_cap` / `max_key_bytes` |
+| `err_full` | `20503` | `.limit_exceeded` | Insertion exceeded explicit `max_entries` / `max_nodes` / `max_cap` / `max_key_bytes` |
 | `err_duplicate_key` | `20504` | `.conflict` | `insert` attempted on an existing key |
 | `err_not_found` | `20505` | `.not_found` | `IntervalTree.remove` on missing entry ID |
 | `err_invalid_range` | `20506` | `.invalid_input` | `range` with `cmp(lo, hi) > 0`, or `Interval` with `start >= end` |
 | `err_iterator_invalidated` | `20507` | `.conflict` | `BTreeRangeIter` or `RadixCursor` used after owning tree mutation |
 | `err_empty` | `20508` | `.not_found` | `Heap.replace_top` called on empty heap |
 | `err_overflow` | `20509` | `.invalid_input` | Allocation or capacity overflow |
-| `err_buffer_too_small` | `20510` | `.invalid_input` | Output slice `out.len < match_count` in `range_into` / `overlap_into` (atomic: `out` unchanged) |
+| `err_buffer_too_small` | `20510` | `.invalid_input` | Output slice `out.len < match_count` (or `key_buf.len < key_bytes`) in `range_into` / `overlap_into` / `prefix_scan_into` (atomic: buffers unchanged) |
 | `err_out_of_bounds` | `20511` | `.invalid_input` | `RadixCursor` child index or edge offset outside valid bounds |
 
 ## Public Types & API
@@ -67,6 +67,31 @@ Path-compressed radix tree over owned byte/string keys with explicit
   - `child_count() !int`, `child_byte(index int) !u8`, `child_cursor(index int) !RadixCursor[V]`
   - `prune_subtree() !` — prunes descent on this cursor without affecting parent/sibling copies; `reset() !` returns to root and clears pruned state.
   - **V 0.5.3 `-gc none` note:** narrow-scalar Result methods (`at_node() !bool`, `has_value() !bool`, `child_byte() !u8`, `remaining_edge_byte() !u8`) should be isolated in small helper functions when called inside functions holding stack-owned deferred resources (`vlang/v#33658` / `vlint` `mem-narrow-result-leak`); prefer `value() !(V, bool)` when reading terminal values directly. Any cursor use after `RadixTree.destroy()` (including `is_valid()`) is undefined.
+
+### `Art[V]` (Adaptive Radix Tree)
+Pure portable V Adaptive Radix Tree (Leis et al., ICDE 2013 — zero SIMD headers)
+over owned byte/string keys (including empty keys and arbitrary binary keys with
+`0x00` bytes). Uses four concrete internal node classes (`Node4`, `Node16`,
+`Node48`, `Node256`) with pessimistic path compression, 8-byte inline key and
+prefix storage (avoiding separate key/edge heap allocations for short and 64-bit
+keys), hysteresis shrinking (`Node256 -> Node48` at `<= 37`, `Node48 -> Node16`
+at `<= 12`, `Node16 -> Node4` at `<= 3`) to avoid oscillating migrations under
+heavy churn, and iterative removal, prefix scanning, and teardown. Bounded by
+explicit `max_entries`, `max_nodes`, and `max_key_bytes`. Not thread-safe.
+Single owner (`destroy()` idempotent).
+- `pub struct ArtConfig { pub: max_entries int; max_nodes int; max_key_bytes int }` (all `>= 1`)
+- `pub struct ArtScanEntry[V] { pub: key_offset int; key_len int; value V }`
+- `pub fn new_art[V](cfg ArtConfig) !Art[V]`
+- `pub fn (mut a Art[V]) insert(key string, value V) !` — rejects duplicate (`err_duplicate_key`), `key.len > max_key_bytes` (`err_full`), `len >= max_entries` (`err_full`), or internal node creation exceeding `max_nodes` (`err_full`), atomically leaving state unchanged.
+- `pub fn (mut a Art[V]) set(key string, value V) !` — upserts key with the same atomic bounds enforcement.
+- `pub fn (a &Art[V]) get(key string) ?V`, `contains(key string) bool`
+- `pub fn (mut a Art[V]) remove(key string) ?V` — iteratively deletes key, collapses redundant single-child `Node4` paths, and shrinks internal nodes with hysteresis.
+- `pub fn (a &Art[V]) longest_prefix(key string) ?PrefixMatch[V]`
+- `pub fn (a &Art[V]) prefix_count(prefix string) int`
+- `pub fn (a &Art[V]) prefix_key_bytes(prefix string) !int` — total raw key byte length of all stored keys starting with `prefix`.
+- `pub fn (a &Art[V]) prefix_scan_into(prefix string, mut out []ArtScanEntry[V], mut key_buf []u8) !int` — overwrites `out[0..n]` in exact ascending lexicographical byte order and copies raw key bytes into `key_buf` (referenced via `key_offset`/`key_len`); preflight-validates both buffers and fails atomically with `err_buffer_too_small` leaving `out` and `key_buf` untouched if either is too small.
+- `pub fn (a &Art[V]) len() int`, `node_count() int`, `byte_len() u64`, `is_empty() bool`
+- `pub fn (mut a Art[V]) clear()`, `pub fn (mut a Art[V]) destroy()`
 
 ### `IntervalTree[T]`
 Augmented balanced search tree (AVL) over half-open integer intervals

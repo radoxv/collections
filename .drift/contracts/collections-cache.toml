@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "collections-cache"
-intent = "Verify weight-bounded LruCache recency and peek isolation, TinyLfuPolicy admission rejection, monotonic-clock TTL Cache expiry and high-water mark, CacheStats conservation, and zero-value rejection in collections.cache."
+intent = "Verify weight-bounded LruCache recency and peek isolation, TinyLfuPolicy admission rejection, S3-FIFO scan resistance/ghost promotion/weight+TTL bounds, monotonic-clock TTL Cache expiry and high-water mark, CacheStats conservation, and zero-value rejection in collections.cache."
 
 [use]
 profile = "collections-api@1"
@@ -133,6 +133,59 @@ then.int_output = 2
 then.int_secondary = 1
 then.int_tertiary = 1
 then.bool_output = true
+
+[cases.s3fifo-scan-resistance-and-ghost-promotion]
+at = ["unit"]
+writes = []
+when.operation = "s3fifo_scan_ghost"
+when.int_limit = 4
+when.int_arg = 1
+when.int_extra = 4
+then.ok = true
+then.error_code = ""
+then.bool_output = true
+then.bool_secondary = true
+then.int_output = 4
+then.int_secondary = 1
+
+[cases.s3fifo-invalid-config-rejected]
+at = ["unit"]
+writes = []
+when.operation = "s3fifo_invalid_config"
+when.int_limit = 4
+then.ok = false
+then.error_code = "20601"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.s3fifo-weighted-eviction-and-ttl-expiry]
+at = ["unit"]
+writes = []
+when.operation = "s3fifo_weighted_ttl"
+when.int_input = 1000
+when.int_arg = 500
+when.int_limit = 1500
+when.int_extra = 10
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 1
+then.int_tertiary = 6
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.s3fifo-peek-preserves-freq-and-stats-conservation]
+at = ["unit"]
+writes = []
+when.operation = "s3fifo_peek_no_freq"
+when.int_limit = 3
+when.int_extra = 6
+then.ok = true
+then.error_code = ""
+then.int_output = 10
+then.int_secondary = 1
+then.bool_output = false
+then.bool_secondary = true
 
 [approval]
 behavior_ref = "dr2b:b19bb994b7c7"

@@ -370,6 +370,251 @@ fn run_tree_case(mut ctx drift_v.DriftContext, case_id string) ! {
 				errors.destroy_error(err)
 			}
 		}
+		'art_grow_shrink' {
+			total := int(ctx.when_int(case_id, 'int_input')!)
+			del_n := int(ctx.when_int(case_id, 'int_arg')!)
+			mut a := tree.new_art[int](tree.ArtConfig{
+				max_entries:   total + 8
+				max_nodes:     total + 8
+				max_key_bytes: 16
+			})!
+			defer {
+				a.destroy()
+			}
+			mut keys := []string{cap: total}
+			defer {
+				for i in 0 .. keys.len {
+					unsafe { keys[i].free() }
+				}
+				unsafe { (&array(&keys)).free() }
+			}
+			for i in 0 .. total {
+				mut buf := []u8{len: 2}
+				buf[0] = u8(`K`)
+				buf[1] = u8(i)
+				s := buf.bytestr()
+				unsafe { buf.free() }
+				keys << s
+			}
+			mut leaf_b := u64(0)
+			mut hyst_ok := true
+			for i, k in keys {
+				prev_b := a.byte_len()
+				a.insert(k, i + 1)!
+				cur_b := a.byte_len()
+				cnt := i + 1
+				if cnt == 1 {
+					leaf_b = cur_b
+				} else if cnt == 5 || cnt == 17 || cnt == 49 {
+					// Growth boundaries must increase byte_len by strictly more than one leaf.
+					if cur_b <= prev_b + leaf_b {
+						hyst_ok = false
+					}
+				}
+			}
+			int_out = i64(a.len())
+			for i in 0 .. del_n {
+				prev_b := a.byte_len()
+				_ = a.remove(keys[i])
+				cur_b := a.byte_len()
+				rem := total - 1 - i
+				if rem == 38 || rem == 13 || rem == 4 {
+					// Strictly above hysteresis thresholds: must NOT shrink yet (delta == 1 leaf).
+					if prev_b - cur_b != leaf_b {
+						hyst_ok = false
+					}
+				} else if rem == 37 || rem == 12 || rem == 3 {
+					// Exact hysteresis shrink boundaries: must drop strictly more than 1 leaf,
+					// and re-inserting 1 key must stay in the smaller node class (no oscillation).
+					if prev_b <= cur_b + leaf_b {
+						hyst_ok = false
+					}
+					a.insert(keys[i], i + 1)!
+					if a.byte_len() != cur_b + leaf_b {
+						hyst_ok = false
+					}
+					_ = a.remove(keys[i])
+				}
+			}
+			int_sec = i64(a.len())
+			mut all_ok := hyst_ok
+			for i in del_n .. total {
+				if (a.get(keys[i]) or { -1 }) != i + 1 {
+					all_ok = false
+				}
+			}
+			for i in del_n .. total {
+				_ = a.remove(keys[i])
+			}
+			int_ter = i64(a.byte_len())
+			bool_out = all_ok && a.len() == 0 && a.node_count() == 0
+		}
+		'art_binary_prefix' {
+			query := ctx.when_str(case_id, 'text_arg')!
+			mut a := tree.new_art[int](tree.ArtConfig{
+				max_entries:   16
+				max_nodes:     16
+				max_key_bytes: 64
+			})!
+			defer {
+				a.destroy()
+			}
+			a.insert('', 1)!
+			a.insert('\x00\x01\x00', 77)!
+			a.insert('/', 10)!
+			a.insert('/api/v1', 100)!
+			a.insert('/api/v1/users', 200)!
+			if m := a.longest_prefix(query) {
+				int_out = i64(m.matched_len)
+				int_sec = i64(m.value)
+			}
+			_ = a.remove('/api/v1/users')
+			if m2 := a.longest_prefix(query) {
+				int_ter = i64(m2.matched_len)
+			}
+			bool_out = (a.get('') or { -1 }) == 1 && (a.get('\x00\x01\x00') or { -1 }) == 77
+		}
+		'art_prefix_scan_atomic' {
+			pref := ctx.when_str(case_id, 'text_arg')!
+			small_len := int(ctx.when_int(case_id, 'int_arg')!)
+			mut a := tree.new_art[int](tree.ArtConfig{
+				max_entries:   16
+				max_nodes:     16
+				max_key_bytes: 32
+			})!
+			defer {
+				a.destroy()
+			}
+			a.insert('/a/2', 30)!
+			a.insert('/a', 10)!
+			a.insert('/a/1', 20)!
+			a.insert('/b', 99)!
+			mut full_out := []tree.ArtScanEntry[int]{len: 4}
+			mut full_kbuf := []u8{len: 32}
+			defer {
+				unsafe {
+					full_out.free()
+					full_kbuf.free()
+				}
+			}
+			cnt := a.prefix_scan_into(pref, mut full_out, mut full_kbuf)!
+			int_output_cnt := cnt
+			int_out = i64(int_output_cnt)
+			items_out = []json2.Any{cap: cnt}
+			for i in 0 .. cnt {
+				items_out << json2.Any(i64(full_out[i].value))
+			}
+			mut small_out := []tree.ArtScanEntry[int]{len: small_len, init: tree.ArtScanEntry[int]{
+				key_offset: 77
+				key_len:    77
+				value:      99
+			}}
+			mut big_kbuf := []u8{len: 32, init: u8(0xaa)}
+			defer {
+				unsafe {
+					small_out.free()
+					big_kbuf.free()
+				}
+			}
+			if _ := a.prefix_scan_into(pref, mut small_out, mut big_kbuf) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut intact := true
+			for e in small_out {
+				if e.key_offset != 77 || e.key_len != 77 || e.value != 99 {
+					intact = false
+				}
+			}
+			for b in big_kbuf {
+				if b != u8(0xaa) {
+					intact = false
+				}
+			}
+			// Also verify key_buf too small fails atomically with 20510 leaving all sentinels intact.
+			mut big_out := []tree.ArtScanEntry[int]{len: 4, init: tree.ArtScanEntry[int]{
+				key_offset: 66
+				key_len:    66
+				value:      88
+			}}
+			mut small_kbuf := []u8{len: 5, init: u8(0xbb)}
+			defer {
+				unsafe {
+					big_out.free()
+					small_kbuf.free()
+				}
+			}
+			mut kbuf_rejected := false
+			if _ := a.prefix_scan_into(pref, mut big_out, mut small_kbuf) {
+			} else {
+				kbuf_rejected = errors.code_of(err) == tree.err_buffer_too_small
+				errors.destroy_error(err)
+			}
+			for e in big_out {
+				if e.key_offset != 66 || e.key_len != 66 || e.value != 88 {
+					intact = false
+				}
+			}
+			for b in small_kbuf {
+				if b != u8(0xbb) {
+					intact = false
+				}
+			}
+			bool_out = intact && kbuf_rejected
+		}
+		'art_limits_atomic' {
+			max_n := int(ctx.when_int(case_id, 'int_limit')!)
+			mut a := tree.new_art[int](tree.ArtConfig{
+				max_entries:   8
+				max_nodes:     max_n
+				max_key_bytes: 32
+			})!
+			defer {
+				a.destroy()
+			}
+			a.insert('/a', 10)!
+			a.insert('/a/1', 20)!
+			mut dup_ok := false
+			if _ := a.insert('/a', 99) {
+			} else {
+				dup_ok = errors.code_of(err) == tree.err_duplicate_key
+				errors.destroy_error(err)
+			}
+			if _ := a.insert('/b', 30) {
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			int_out = i64(a.len())
+			int_sec = i64(a.node_count())
+			bool_out = dup_ok && (a.get('/a') or { -1 }) == 10
+		}
+		'art_invalid_config' {
+			bad_n := int(ctx.when_int(case_id, 'int_limit')!)
+			if mut a := tree.new_art[int](tree.ArtConfig{
+				max_entries:   8
+				max_nodes:     bad_n
+				max_key_bytes: 32
+			}) {
+				a.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut z := tree.Art[int]{}
+			if _ := z.insert('k', 1) {
+			} else {
+				bool_out = errors.code_of(err) == tree.err_uninitialized
+				errors.destroy_error(err)
+			}
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -417,6 +662,11 @@ fn test_collections_tree_contract() ! {
 		'heap-replace-top-empty-rejected',
 		'radix-cursor-compressed-edge-and-prune',
 		'radix-cursor-invalidated-after-mutation',
+		'art-adaptive-node-growth-and-hysteresis-shrink',
+		'art-path-compression-empty-binary-and-longest-prefix',
+		'art-prefix-scan-into-lex-order-and-buffer-atomic',
+		'art-duplicate-and-max-nodes-limit-atomic',
+		'art-invalid-config-and-zero-value-rejected',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'collections-tree'

@@ -1,6 +1,6 @@
 // Module cache provides weight-bounded single-owner LruCache[K, V],
 // TinyLfuPolicy frequency admission estimator, and thread-safe ref-counted
-// monotonic-clock TTL Cache[K, V].
+// monotonic-clock TTL Cache[K, V] supporting LRU, TinyLFU, and S3-FIFO policies.
 // Runtime dependencies: collections.hash, memory, base.errors, base.context, sync.
 module cache
 
@@ -18,11 +18,15 @@ pub const err_invalid_expiry = 20604
 pub const err_clock_regression = 20605
 pub const err_overflow = 20606
 
-// AdmissionMode selects the cache admission policy. `.unset` fails closed.
+const s3_queue_small = u8(1)
+const s3_queue_main = u8(2)
+
+// AdmissionMode selects the cache admission/eviction policy. `.unset` fails closed.
 pub enum AdmissionMode {
 	unset
 	always_admit
 	tiny_lfu
+	s3fifo
 }
 
 // ExpiryMode selects the TTL expiration policy for a cache entry. `.unset` fails closed.
@@ -89,9 +93,11 @@ mut:
 	hash       u64
 	prev       int
 	next       int
-	has_expiry bool
 	expiry_ns  u64
+	has_expiry bool
 	in_use     bool
+	queue      u8
+	freq       u8
 }
 
 struct IndexBucket {
@@ -720,16 +726,264 @@ pub fn (mut p TinyLfuPolicy) destroy() {
 	p.sample_count = 0
 }
 
-// CacheConfig configures a thread-safe bounded Cache[K, V] with admission policy and monotonic clock.
+struct S3FifoGhost {
+mut:
+	ring         memory.Buffer[u64]
+	buckets      memory.Buffer[i32]
+	occupied     memory.Buffer[u64]
+	ring_ptr     &u64 = unsafe { nil }
+	buckets_ptr  &i32 = unsafe { nil }
+	occupied_ptr &u64 = unsafe { nil }
+	cap          int
+	table_cap    int
+	occ_words    int
+	head         int
+	count        int
+	initialized  bool
+}
+
+fn new_s3fifo_ghost(cap int) !S3FifoGhost {
+	if cap < 1 {
+		return errors.new_literal(err_invalid_config, .invalid_input, 'ghost_max_entries must be positive')
+	}
+	if u64(cap) > u64(max_i32) {
+		return errors.new_literal(err_overflow, .invalid_input, 'ghost_max_entries exceeds i32 range')
+	}
+	table_cap := compute_table_cap(cap)!
+	occ_words := int((u64(cap) + 63) / 64)
+	mut ring := alloc_buf[u64](cap)!
+	mut buckets := alloc_buf[i32](table_cap) or {
+		ring.destroy()
+		return err
+	}
+	mut occupied := alloc_buf[u64](occ_words) or {
+		ring.destroy()
+		buckets.destroy()
+		return err
+	}
+	return S3FifoGhost{
+		ring:        ring
+		buckets:     buckets
+		occupied:    occupied
+		cap:         cap
+		table_cap:   table_cap
+		occ_words:   occ_words
+		head:        0
+		count:       0
+		initialized: true
+	}
+}
+
+fn (mut g S3FifoGhost) init_ptrs() ! {
+	ring_addr := g.ring.address()!
+	buckets_addr := g.buckets.address()!
+	occ_addr := g.occupied.address()!
+	g.ring_ptr = unsafe { &u64(voidptr(ring_addr)) }
+	g.buckets_ptr = unsafe { &i32(voidptr(buckets_addr)) }
+	g.occupied_ptr = unsafe { &u64(voidptr(occ_addr)) }
+	for i in 0 .. g.cap {
+		unsafe {
+			g.ring_ptr[i] = 0
+		}
+	}
+	for i in 0 .. g.table_cap {
+		unsafe {
+			g.buckets_ptr[i] = -1
+		}
+	}
+	for i in 0 .. g.occ_words {
+		unsafe {
+			g.occupied_ptr[i] = 0
+		}
+	}
+}
+
+@[inline]
+fn (g &S3FifoGhost) is_slot_occupied(slot int) bool {
+	return (unsafe { g.occupied_ptr[slot >> 6] } & (u64(1) << u64(slot & 63))) != 0
+}
+
+@[inline]
+fn (mut g S3FifoGhost) set_slot_occupied(slot int) {
+	unsafe {
+		g.occupied_ptr[slot >> 6] |= u64(1) << u64(slot & 63)
+	}
+}
+
+@[inline]
+fn (mut g S3FifoGhost) clear_slot_occupied(slot int) {
+	unsafe {
+		g.occupied_ptr[slot >> 6] &= ~(u64(1) << u64(slot & 63))
+	}
+}
+
+fn (g &S3FifoGhost) find_bucket(h u64) int {
+	mask := u64(g.table_cap - 1)
+	mut pos := int(h & mask)
+	for _ in 0 .. g.table_cap {
+		slot := unsafe { g.buckets_ptr[pos] }
+		if slot == -1 {
+			return -1
+		}
+		if unsafe { g.ring_ptr[slot] } == h {
+			return pos
+		}
+		pos = (pos + 1) & int(mask)
+	}
+	return -1
+}
+
+fn (mut g S3FifoGhost) remove_bucket_at(pos int) {
+	mask := u64(g.table_cap - 1)
+	mut cur := pos
+	mut next := (cur + 1) & int(mask)
+	for _ in 0 .. g.table_cap {
+		nslot := unsafe { g.buckets_ptr[next] }
+		if nslot == -1 {
+			break
+		}
+		nh := unsafe { g.ring_ptr[nslot] }
+		home := int(nh & mask)
+		if ((next - home) & int(mask)) >= ((next - cur) & int(mask)) {
+			unsafe {
+				g.buckets_ptr[cur] = nslot
+			}
+			cur = next
+		}
+		next = (next + 1) & int(mask)
+	}
+	unsafe {
+		g.buckets_ptr[cur] = -1
+	}
+}
+
+fn (mut g S3FifoGhost) insert_bucket(h u64, slot i32) {
+	mask := u64(g.table_cap - 1)
+	mut pos := int(h & mask)
+	for _ in 0 .. g.table_cap {
+		if unsafe { g.buckets_ptr[pos] } == -1 {
+			unsafe {
+				g.buckets_ptr[pos] = slot
+			}
+			return
+		}
+		pos = (pos + 1) & int(mask)
+	}
+}
+
+fn (mut g S3FifoGhost) consume(h u64) bool {
+	if !g.initialized || g.cap <= 0 || g.count == 0 {
+		return false
+	}
+	bpos := g.find_bucket(h)
+	if bpos < 0 {
+		return false
+	}
+	slot := int(unsafe { g.buckets_ptr[bpos] })
+	g.remove_bucket_at(bpos)
+	g.clear_slot_occupied(slot)
+	unsafe {
+		g.ring_ptr[slot] = 0
+	}
+	g.count--
+	return true
+}
+
+fn (mut g S3FifoGhost) push(h u64) {
+	if !g.initialized || g.cap <= 0 {
+		return
+	}
+	if g.find_bucket(h) >= 0 {
+		return
+	}
+	slot := g.head
+	if g.is_slot_occupied(slot) {
+		old_h := unsafe { g.ring_ptr[slot] }
+		mask := u64(g.table_cap - 1)
+		mut pos := int(old_h & mask)
+		for _ in 0 .. g.table_cap {
+			s := unsafe { g.buckets_ptr[pos] }
+			if s == -1 {
+				break
+			}
+			if s == i32(slot) {
+				g.remove_bucket_at(pos)
+				break
+			}
+			pos = (pos + 1) & int(mask)
+		}
+		g.clear_slot_occupied(slot)
+		g.count--
+	}
+	unsafe {
+		g.ring_ptr[slot] = h
+	}
+	g.set_slot_occupied(slot)
+	g.insert_bucket(h, i32(slot))
+	g.count++
+	g.head++
+	if g.head == g.cap {
+		g.head = 0
+	}
+}
+
+fn (mut g S3FifoGhost) clear() {
+	if !g.initialized {
+		return
+	}
+	for i in 0 .. g.cap {
+		unsafe {
+			g.ring_ptr[i] = 0
+		}
+	}
+	for i in 0 .. g.table_cap {
+		unsafe {
+			g.buckets_ptr[i] = -1
+		}
+	}
+	for i in 0 .. g.occ_words {
+		unsafe {
+			g.occupied_ptr[i] = 0
+		}
+	}
+	g.head = 0
+	g.count = 0
+}
+
+fn (mut g S3FifoGhost) destroy() {
+	if !g.initialized {
+		return
+	}
+	g.ring.destroy()
+	g.buckets.destroy()
+	g.occupied.destroy()
+	g.ring_ptr = unsafe { nil }
+	g.buckets_ptr = unsafe { nil }
+	g.occupied_ptr = unsafe { nil }
+	g.cap = 0
+	g.table_cap = 0
+	g.occ_words = 0
+	g.head = 0
+	g.count = 0
+	g.initialized = false
+}
+
+// CacheConfig configures a thread-safe bounded Cache[K, V] with admission/eviction policy and monotonic clock.
+// For `.tiny_lfu`, set `sketch_width` (power of two >= 16) and `reset_threshold >= 1`.
+// For `.s3fifo`, set `small_max_entries` in [1, max_entries], `small_max_weight` in [1, max_weight],
+// and `ghost_max_entries >= 1`.
 pub struct CacheConfig {
 pub:
-	max_entries     int
-	max_weight      u64
-	admission       AdmissionMode
-	sketch_width    int
-	reset_threshold u64
-	seed            hash.HashSeed
-	clock           bctx.MonotonicClockRef
+	max_entries       int
+	max_weight        u64
+	admission         AdmissionMode
+	sketch_width      int
+	reset_threshold   u64
+	small_max_entries int
+	small_max_weight  u64
+	ghost_max_entries int
+	seed              hash.HashSeed
+	clock             bctx.MonotonicClockRef
 }
 
 struct CacheState[K, V] {
@@ -742,14 +996,27 @@ mut:
 	buckets_ptr        &IndexBucket   = unsafe { nil }
 	max_entries        int
 	max_weight         u64
+	small_max_entries  int
+	small_max_weight   u64
 	table_cap          int
 	count              int
 	cur_weight         u64
 	head               int
 	tail               int
+	small_head         int
+	small_tail         int
+	small_count        int
+	small_weight       u64
+	main_head          int
+	main_tail          int
+	main_count         int
+	main_weight        u64
 	free_head          int
+	expiry_count       int
+	min_expiry_ns      u64
 	admission          AdmissionMode
 	policy             TinyLfuPolicy
+	ghost              S3FifoGhost
 	clock              bctx.MonotonicClockRef
 	last_now_ns        u64
 	hits               u64
@@ -765,7 +1032,7 @@ mut:
 	eq_fn              hash.EqFn[K]     = unsafe { nil }
 }
 
-// Cache[K, V] is a thread-safe, ref-counted bounded LRU/TinyLFU cache with monotonic TTL expiry.
+// Cache[K, V] is a thread-safe, ref-counted bounded LRU/TinyLFU/S3-FIFO cache with monotonic TTL expiry.
 // Call clone_handle() before cross-thread handoff and destroy() on every owned handle.
 pub struct Cache[K, V] {
 mut:
@@ -787,24 +1054,36 @@ pub fn new_cache[K, V](cfg CacheConfig, hash_fn hash.HasherFn[K], eq_fn hash.EqF
 		return errors.new_literal(err_invalid_config, .invalid_input, 'hash_fn and eq_fn must be non-nil')
 	}
 	mut policy := TinyLfuPolicy{}
+	mut ghost := S3FifoGhost{}
 	if cfg.admission == .tiny_lfu {
 		policy = new_tiny_lfu_policy(TinyLfuConfig{
 			sketch_width:    cfg.sketch_width
 			reset_threshold: cfg.reset_threshold
 			seed:            cfg.seed
 		})!
+	} else if cfg.admission == .s3fifo {
+		if cfg.small_max_entries < 1 || cfg.small_max_entries > cfg.max_entries {
+			return errors.new_literal(err_invalid_config, .invalid_input, 'small_max_entries must be in [1, max_entries]')
+		}
+		if cfg.small_max_weight == 0 || cfg.small_max_weight > cfg.max_weight {
+			return errors.new_literal(err_invalid_config, .invalid_input, 'small_max_weight must be in [1, max_weight]')
+		}
+		ghost = new_s3fifo_ghost(cfg.ghost_max_entries)!
 	}
 	table_cap := compute_table_cap(cfg.max_entries) or {
 		policy.destroy()
+		ghost.destroy()
 		return err
 	}
 	mut nodes := alloc_buf[LruNode[K, V]](cfg.max_entries) or {
 		policy.destroy()
+		ghost.destroy()
 		return err
 	}
 	mut buckets := alloc_buf[IndexBucket](table_cap) or {
 		nodes.destroy()
 		policy.destroy()
+		ghost.destroy()
 		return err
 	}
 	for i in 0 .. cfg.max_entries {
@@ -817,6 +1096,7 @@ pub fn new_cache[K, V](cfg CacheConfig, hash_fn hash.HasherFn[K], eq_fn hash.EqF
 			nodes.destroy()
 			buckets.destroy()
 			policy.destroy()
+			ghost.destroy()
 			return err
 		}
 	}
@@ -828,6 +1108,7 @@ pub fn new_cache[K, V](cfg CacheConfig, hash_fn hash.HasherFn[K], eq_fn hash.EqF
 			nodes.destroy()
 			buckets.destroy()
 			policy.destroy()
+			ghost.destroy()
 			return err
 		}
 	}
@@ -835,36 +1116,61 @@ pub fn new_cache[K, V](cfg CacheConfig, hash_fn hash.HasherFn[K], eq_fn hash.EqF
 		nodes.destroy()
 		buckets.destroy()
 		policy.destroy()
+		ghost.destroy()
 		return err
 	}
 	buckets_addr := buckets.address() or {
 		nodes.destroy()
 		buckets.destroy()
 		policy.destroy()
+		ghost.destroy()
 		return err
 	}
-	st := &CacheState[K, V]{
-		mtx:         sync.new_mutex()
-		ref_count:   1
-		nodes:       nodes
-		buckets:     buckets
-		nodes_ptr:   unsafe { &LruNode[K, V](voidptr(nodes_addr)) }
-		buckets_ptr: unsafe { &IndexBucket(voidptr(buckets_addr)) }
-		max_entries: cfg.max_entries
-		max_weight:  cfg.max_weight
-		table_cap:   table_cap
-		count:       0
-		cur_weight:  0
-		head:        -1
-		tail:        -1
-		free_head:   0
-		admission:   cfg.admission
-		policy:      policy
-		clock:       cfg.clock
-		last_now_ns: 0
-		builder:     hash.new_hash_builder(cfg.seed)
-		hash_fn:     hash_fn
-		eq_fn:       eq_fn
+	mut st := &CacheState[K, V]{
+		mtx:               sync.new_mutex()
+		ref_count:         1
+		nodes:             nodes
+		buckets:           buckets
+		nodes_ptr:         unsafe { &LruNode[K, V](voidptr(nodes_addr)) }
+		buckets_ptr:       unsafe { &IndexBucket(voidptr(buckets_addr)) }
+		max_entries:       cfg.max_entries
+		max_weight:        cfg.max_weight
+		small_max_entries: if cfg.admission == .s3fifo { cfg.small_max_entries } else { 0 }
+		small_max_weight:  if cfg.admission == .s3fifo { cfg.small_max_weight } else { u64(0) }
+		table_cap:         table_cap
+		count:             0
+		cur_weight:        0
+		head:              -1
+		tail:              -1
+		small_head:        -1
+		small_tail:        -1
+		main_head:         -1
+		main_tail:         -1
+		free_head:         0
+		expiry_count:      0
+		min_expiry_ns:     0
+		admission:         cfg.admission
+		policy:            policy
+		ghost:             ghost
+		clock:             cfg.clock
+		last_now_ns:       0
+		builder:           hash.new_hash_builder(cfg.seed)
+		hash_fn:           hash_fn
+		eq_fn:             eq_fn
+	}
+	if cfg.admission == .s3fifo {
+		st.ghost.init_ptrs() or {
+			st.nodes.destroy()
+			st.buckets.destroy()
+			st.policy.destroy()
+			st.ghost.destroy()
+			st.mtx.destroy()
+			unsafe {
+				free(st.mtx)
+				free(st)
+			}
+			return err
+		}
 	}
 	return Cache[K, V]{
 		state: st
@@ -1002,12 +1308,103 @@ fn (mut st CacheState[K, V]) move_to_front(idx int) {
 	st.push_front(idx)
 }
 
+fn (mut st CacheState[K, V]) unlink_s3fifo_node(idx int) {
+	mut n := st.node_ptr(idx)
+	p := n.prev
+	nx := n.next
+	if n.queue == s3_queue_small {
+		if p != -1 {
+			mut pn := st.node_ptr(p)
+			pn.next = nx
+		} else {
+			st.small_head = nx
+		}
+		if nx != -1 {
+			mut nn := st.node_ptr(nx)
+			nn.prev = p
+		} else {
+			st.small_tail = p
+		}
+		st.small_count--
+		st.small_weight -= n.weight
+	} else {
+		if p != -1 {
+			mut pn := st.node_ptr(p)
+			pn.next = nx
+		} else {
+			st.main_head = nx
+		}
+		if nx != -1 {
+			mut nn := st.node_ptr(nx)
+			nn.prev = p
+		} else {
+			st.main_tail = p
+		}
+		st.main_count--
+		st.main_weight -= n.weight
+	}
+	n.prev = -1
+	n.next = -1
+}
+
+fn (mut st CacheState[K, V]) push_s3fifo_head(idx int, q u8) {
+	mut n := st.node_ptr(idx)
+	n.queue = q
+	n.prev = -1
+	if q == s3_queue_small {
+		n.next = st.small_head
+		if st.small_head != -1 {
+			mut hn := st.node_ptr(st.small_head)
+			hn.prev = idx
+		}
+		st.small_head = idx
+		if st.small_tail == -1 {
+			st.small_tail = idx
+		}
+		st.small_count++
+		st.small_weight += n.weight
+	} else {
+		n.next = st.main_head
+		if st.main_head != -1 {
+			mut hn := st.node_ptr(st.main_head)
+			hn.prev = idx
+		}
+		st.main_head = idx
+		if st.main_tail == -1 {
+			st.main_tail = idx
+		}
+		st.main_count++
+		st.main_weight += n.weight
+	}
+}
+
+fn (mut st CacheState[K, V]) record_expiry_added(has_exp bool, exp_ns u64) {
+	if !has_exp {
+		return
+	}
+	if st.expiry_count == 0 || exp_ns < st.min_expiry_ns {
+		st.min_expiry_ns = exp_ns
+	}
+	st.expiry_count++
+}
+
 fn (mut st CacheState[K, V]) remove_node(idx int) {
 	mut n := st.node_ptr(idx)
 	h := n.hash
 	w := n.weight
+	had_exp := n.has_expiry
 	st.remove_bucket(h, idx)
-	st.unlink_node(idx)
+	if st.admission == .s3fifo {
+		st.unlink_s3fifo_node(idx)
+	} else {
+		st.unlink_node(idx)
+	}
+	if had_exp {
+		st.expiry_count--
+		if st.expiry_count == 0 {
+			st.min_expiry_ns = 0
+		}
+	}
 	n.key = K{}
 	n.value = V{}
 	n.weight = 0
@@ -1015,10 +1412,59 @@ fn (mut st CacheState[K, V]) remove_node(idx int) {
 	n.has_expiry = false
 	n.expiry_ns = 0
 	n.in_use = false
+	n.queue = 0
+	n.freq = 0
 	n.next = st.free_head
 	st.free_head = idx
 	st.count--
 	st.cur_weight -= w
+}
+
+fn (mut st CacheState[K, V]) evict_s3fifo_one_locked(eff u64) bool {
+	for st.count > 0 {
+		prefer_small := (st.small_count >= st.small_max_entries
+			|| st.small_weight > st.small_max_weight) && st.small_tail != -1
+		if prefer_small || (st.main_tail == -1 && st.small_tail != -1) {
+			idx := st.small_tail
+			mut n := st.node_ptr(idx)
+			if n.has_expiry && n.expiry_ns <= eff {
+				st.remove_node(idx)
+				st.expirations++
+				return true
+			}
+			if n.freq > 0 {
+				st.unlink_s3fifo_node(idx)
+				n.freq = 0
+				st.push_s3fifo_head(idx, s3_queue_main)
+				continue
+			}
+			h := n.hash
+			st.remove_node(idx)
+			st.ghost.push(h)
+			st.evictions++
+			return true
+		} else if st.main_tail != -1 {
+			idx := st.main_tail
+			mut n := st.node_ptr(idx)
+			if n.has_expiry && n.expiry_ns <= eff {
+				st.remove_node(idx)
+				st.expirations++
+				return true
+			}
+			if n.freq > 0 {
+				st.unlink_s3fifo_node(idx)
+				n.freq--
+				st.push_s3fifo_head(idx, s3_queue_main)
+				continue
+			}
+			st.remove_node(idx)
+			st.evictions++
+			return true
+		} else {
+			return false
+		}
+	}
+	return false
 }
 
 fn (mut st CacheState[K, V]) advance_clock_locked() u64 {
@@ -1028,23 +1474,45 @@ fn (mut st CacheState[K, V]) advance_clock_locked() u64 {
 	return eff
 }
 
-fn (mut st CacheState[K, V]) sweep_expired_locked(now_ns u64) int {
+fn (mut st CacheState[K, V]) sweep_list_locked(start int, now_ns u64, mut new_min &u64, mut has_min &bool) int {
 	mut removed := 0
-	mut cur := st.head
+	mut cur := start
 	for cur != -1 {
 		n := st.node_ptr(cur)
 		nxt := n.next
-		if n.has_expiry && n.expiry_ns <= now_ns {
-			st.remove_node(cur)
-			st.expirations++
-			removed++
+		if n.has_expiry {
+			if n.expiry_ns <= now_ns {
+				st.remove_node(cur)
+				st.expirations++
+				removed++
+			} else if !(*has_min) || n.expiry_ns < *new_min {
+				*new_min = n.expiry_ns
+				*has_min = true
+			}
 		}
 		cur = nxt
 	}
 	return removed
 }
 
-// get looks up key under monotonic TTL check, lazily removing expired entries or promoting live hits.
+fn (mut st CacheState[K, V]) sweep_expired_locked(now_ns u64) int {
+	if st.expiry_count == 0 || now_ns < st.min_expiry_ns {
+		return 0
+	}
+	mut new_min := u64(0)
+	mut has_min := false
+	mut removed := 0
+	if st.admission == .s3fifo {
+		removed += st.sweep_list_locked(st.small_head, now_ns, mut &new_min, mut &has_min)
+		removed += st.sweep_list_locked(st.main_head, now_ns, mut &new_min, mut &has_min)
+	} else {
+		removed += st.sweep_list_locked(st.head, now_ns, mut &new_min, mut &has_min)
+	}
+	st.min_expiry_ns = if has_min { new_min } else { u64(0) }
+	return removed
+}
+
+// get looks up key under monotonic TTL check, lazily removing expired entries or updating policy recency/frequency.
 pub fn (mut c Cache[K, V]) get(key K) ?V {
 	if c.state == unsafe { nil } {
 		return none
@@ -1059,7 +1527,7 @@ pub fn (mut c Cache[K, V]) get(key K) ?V {
 		st.mtx.unlock()
 		return none
 	}
-	n := st.node_ptr(idx)
+	mut n := st.node_ptr(idx)
 	if n.has_expiry && n.expiry_ns <= eff {
 		st.remove_node(idx)
 		st.expirations++
@@ -1067,17 +1535,23 @@ pub fn (mut c Cache[K, V]) get(key K) ?V {
 		st.mtx.unlock()
 		return none
 	}
-	if st.admission == .tiny_lfu {
-		st.policy.record_access(h) or { unsafe { err.free() } }
+	if st.admission == .s3fifo {
+		if n.freq < 3 {
+			n.freq++
+		}
+	} else {
+		if st.admission == .tiny_lfu {
+			st.policy.record_access(h) or { errors.destroy_error(err) }
+		}
+		st.move_to_front(idx)
 	}
-	st.move_to_front(idx)
 	st.hits++
 	val := n.value
 	st.mtx.unlock()
 	return val
 }
 
-// peek returns the live unexpired value for key without promoting recency or changing stats.
+// peek returns the live unexpired value for key without promoting recency, incrementing S3-FIFO frequency, or changing stats.
 pub fn (mut c Cache[K, V]) peek(key K) ?V {
 	if c.state == unsafe { nil } {
 		return none
@@ -1135,14 +1609,60 @@ pub fn (mut c Cache[K, V]) set(key K, value V, weight u64, expiry ExpirySpec) !b
 	st.last_now_ns = eff
 	h := st.hash_fn(st.builder, key)
 	if st.admission == .tiny_lfu {
-		st.policy.record_access(h) or { unsafe { err.free() } }
+		st.policy.record_access(h) or { errors.destroy_error(err) }
 	}
 	existing_idx := st.find_node_idx(h, key)
 	if existing_idx >= 0 {
 		en := st.node_ptr(existing_idx)
 		if !(en.has_expiry && en.expiry_ns <= eff) {
+			if st.admission == .s3fifo {
+				mut mn := st.node_ptr(existing_idx)
+				old_q := mn.queue
+				if mn.has_expiry {
+					st.expiry_count--
+					if st.expiry_count == 0 {
+						st.min_expiry_ns = 0
+					}
+				}
+				st.unlink_s3fifo_node(existing_idx)
+				st.cur_weight -= mn.weight
+				st.count--
+				if st.cur_weight > st.max_weight - weight {
+					st.sweep_expired_locked(eff)
+					for st.cur_weight > st.max_weight - weight && st.count > 0 {
+						if !st.evict_s3fifo_one_locked(eff) {
+							break
+						}
+					}
+				}
+				mn.value = value
+				mn.weight = weight
+				mn.has_expiry = has_exp
+				mn.expiry_ns = exp_ns
+				if mn.freq < 3 {
+					mn.freq++
+				}
+				st.record_expiry_added(has_exp, exp_ns)
+				dest_q := if old_q == s3_queue_main || weight > st.small_max_weight {
+					s3_queue_main
+				} else {
+					s3_queue_small
+				}
+				st.push_s3fifo_head(existing_idx, dest_q)
+				st.count++
+				st.cur_weight += weight
+				st.updates++
+				st.mtx.unlock()
+				return true
+			}
 			st.move_to_front(existing_idx)
 			mut mn := st.node_ptr(existing_idx)
+			if mn.has_expiry {
+				st.expiry_count--
+				if st.expiry_count == 0 {
+					st.min_expiry_ns = 0
+				}
+			}
 			st.cur_weight -= mn.weight
 			for st.cur_weight > st.max_weight - weight && st.tail != -1 {
 				victim := st.tail
@@ -1153,6 +1673,7 @@ pub fn (mut c Cache[K, V]) set(key K, value V, weight u64, expiry ExpirySpec) !b
 			mn.weight = weight
 			mn.has_expiry = has_exp
 			mn.expiry_ns = exp_ns
+			st.record_expiry_added(has_exp, exp_ns)
 			st.cur_weight += weight
 			st.updates++
 			st.mtx.unlock()
@@ -1164,18 +1685,27 @@ pub fn (mut c Cache[K, V]) set(key K, value V, weight u64, expiry ExpirySpec) !b
 		mut live_weight := u64(0)
 		mut has_live_victim := false
 		mut victim_hash := u64(0)
-		mut cur := st.tail
-		for cur != -1 {
-			cn := st.node_ptr(cur)
-			if !(cn.has_expiry && cn.expiry_ns <= eff) {
-				live_entries++
-				live_weight += cn.weight
-				if !has_live_victim {
-					has_live_victim = true
-					victim_hash = cn.hash
-				}
+		if st.expiry_count == 0 || eff < st.min_expiry_ns {
+			live_entries = st.count
+			live_weight = st.cur_weight
+			if st.tail != -1 {
+				has_live_victim = true
+				victim_hash = st.node_ptr(st.tail).hash
 			}
-			cur = cn.prev
+		} else {
+			mut cur := st.tail
+			for cur != -1 {
+				cn := st.node_ptr(cur)
+				if !(cn.has_expiry && cn.expiry_ns <= eff) {
+					live_entries++
+					live_weight += cn.weight
+					if !has_live_victim {
+						has_live_victim = true
+						victim_hash = cn.hash
+					}
+				}
+				cur = cn.prev
+			}
 		}
 		if (live_entries >= st.max_entries || live_weight > st.max_weight - weight)
 			&& has_live_victim {
@@ -1190,14 +1720,30 @@ pub fn (mut c Cache[K, V]) set(key K, value V, weight u64, expiry ExpirySpec) !b
 		st.remove_node(existing_idx)
 		st.expirations++
 	}
+	// Consume incoming Ghost membership BEFORE capacity eviction so a Small-queue
+	// eviction cannot overwrite the incoming key's Ghost record on tight ghost caps.
+	mut in_ghost := false
+	if st.admission == .s3fifo {
+		in_ghost = st.ghost.consume(h)
+	}
 	if st.count >= st.max_entries || st.cur_weight > st.max_weight - weight {
 		st.sweep_expired_locked(eff)
 	}
 	if st.count >= st.max_entries || st.cur_weight > st.max_weight - weight {
-		for (st.count >= st.max_entries || st.cur_weight > st.max_weight - weight) && st.tail != -1 {
-			victim := st.tail
-			st.remove_node(victim)
-			st.evictions++
+		if st.admission == .s3fifo {
+			for (st.count >= st.max_entries || st.cur_weight > st.max_weight - weight)
+				&& st.count > 0 {
+				if !st.evict_s3fifo_one_locked(eff) {
+					break
+				}
+			}
+		} else {
+			for (st.count >= st.max_entries || st.cur_weight > st.max_weight - weight)
+				&& st.tail != -1 {
+				victim := st.tail
+				st.remove_node(victim)
+				st.evictions++
+			}
 		}
 	}
 	new_idx := st.free_head
@@ -1212,8 +1758,20 @@ pub fn (mut c Cache[K, V]) set(key K, value V, weight u64, expiry ExpirySpec) !b
 	nn.has_expiry = has_exp
 	nn.expiry_ns = exp_ns
 	nn.in_use = true
-	st.push_front(new_idx)
+	nn.freq = 0
+	if st.admission == .s3fifo {
+		dest_q := if in_ghost || weight > st.small_max_weight {
+			s3_queue_main
+		} else {
+			s3_queue_small
+		}
+		st.push_s3fifo_head(new_idx, dest_q)
+	} else {
+		nn.queue = 0
+		st.push_front(new_idx)
+	}
 	st.insert_bucket(h, new_idx)
+	st.record_expiry_added(has_exp, exp_ns)
 	st.count++
 	st.cur_weight += weight
 	st.inserts++
@@ -1338,6 +1896,8 @@ pub fn (mut c Cache[K, V]) clear() {
 		n.has_expiry = false
 		n.expiry_ns = 0
 		n.in_use = false
+		n.queue = 0
+		n.freq = 0
 	}
 	for i in 0 .. st.table_cap {
 		mut b := st.bucket_ptr(i)
@@ -1348,7 +1908,20 @@ pub fn (mut c Cache[K, V]) clear() {
 	st.cur_weight = 0
 	st.head = -1
 	st.tail = -1
+	st.small_head = -1
+	st.small_tail = -1
+	st.small_count = 0
+	st.small_weight = 0
+	st.main_head = -1
+	st.main_tail = -1
+	st.main_count = 0
+	st.main_weight = 0
 	st.free_head = 0
+	st.expiry_count = 0
+	st.min_expiry_ns = 0
+	if st.admission == .s3fifo {
+		st.ghost.clear()
+	}
 	st.mtx.unlock()
 }
 
@@ -1369,6 +1942,7 @@ pub fn (mut c Cache[K, V]) destroy() {
 		st.nodes.destroy()
 		st.buckets.destroy()
 		st.policy.destroy()
+		st.ghost.destroy()
 		st.mtx.destroy()
 		unsafe {
 			free(st.mtx)

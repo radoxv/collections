@@ -34,6 +34,24 @@ fn decode_u64_samples(any_val json2.Any) ![]u64 {
 	return out
 }
 
+fn drift_s3_set(mut c cache.Cache[u64, int], key u64, val int, weight u64, exp cache.ExpirySpec) ! {
+	admitted := c.set(key, val, weight, exp)!
+	if !admitted {
+		return error('s3fifo unexpectedly rejected admission')
+	}
+}
+
+fn check_s3fifo_invalid_cfg(cfg cache.CacheConfig) bool {
+	if mut c2 := cache.new_cache[u64, int](cfg, hash.hash_u64_key, hash.eq_u64) {
+		c2.destroy()
+		return false
+	} else {
+		matched := errors.code_of(err) == cache.err_invalid_config
+		errors.destroy_error(err)
+		return matched
+	}
+}
+
 fn run_cache_case(mut ctx drift_v.DriftContext, case_id string) ! {
 	op := ctx.when_str(case_id, 'operation')!
 	mut ok := true
@@ -289,6 +307,199 @@ fn run_cache_case(mut ctx drift_v.DriftContext, case_id string) ! {
 			int_ter = i64(st.evictions)
 			bool_out = st.current_entries == max_e && st.inserts == st.evictions + st.expirations + u64(st.current_entries)
 		}
+		's3fifo_scan_ghost' {
+			max_e := int(ctx.when_int(case_id, 'int_limit')!)
+			small_e := int(ctx.when_int(case_id, 'int_arg')!)
+			ghost_e := int(ctx.when_int(case_id, 'int_extra')!)
+			mut c := cache.new_cache[u64, int](cache.CacheConfig{
+				max_entries:       max_e
+				max_weight:        u64(max_e * 4)
+				admission:         .s3fifo
+				small_max_entries: small_e
+				small_max_weight:  u64(small_e * 4)
+				ghost_max_entries: ghost_e
+				seed:              seed
+				clock:             bctx.system_monotonic_source()
+			}, hash.hash_u64_key, hash.eq_u64)!
+			defer {
+				c.destroy()
+			}
+			drift_s3_set(mut c, 1, 10, 1, cache.no_expiry())!
+			drift_s3_set(mut c, 2, 20, 1, cache.no_expiry())!
+			drift_s3_set(mut c, 3, 30, 1, cache.no_expiry())!
+			drift_s3_set(mut c, 4, 40, 1, cache.no_expiry())!
+			_ = c.get(1)
+			// Flood with 12 one-hit-wonder scan keys (100..111) while keeping key 1 hot.
+			// After scan: Main=[1], Small=[111,110,109], Ghost=[105,106,107,108].
+			for sk := u64(100); sk < 112; sk++ {
+				_ = c.get(1)
+				drift_s3_set(mut c, sk, int(sk), 1, cache.no_expiry())!
+			}
+			bool_out = c.peek(1) != none
+			// Key 108 is genuinely evicted (absent from cache) and present in Ghost.
+			was_absent := c.peek(108) == none
+			st_pre := c.stats()
+			drift_s3_set(mut c, 108, 1080, 1, cache.no_expiry())!
+			st_post := c.stats()
+			was_fresh_insert := st_post.inserts == st_pre.inserts + 1
+				&& st_post.updates == st_pre.updates
+			// Insert 4 cold keys (200..203): non-ghost key 200 is evicted from Small,
+			// whereas ghost-promoted key 108 survives in Main.
+			drift_s3_set(mut c, 200, 2000, 1, cache.no_expiry())!
+			drift_s3_set(mut c, 201, 2010, 1, cache.no_expiry())!
+			drift_s3_set(mut c, 202, 2020, 1, cache.no_expiry())!
+			drift_s3_set(mut c, 203, 2030, 1, cache.no_expiry())!
+			bool_sec = was_absent && was_fresh_insert && c.peek(200) == none
+				&& (c.peek(108) or { -1 }) == 1080
+			st := c.stats()
+			int_out = i64(st.current_entries)
+			int_sec = if st.inserts == st.evictions + st.expirations + u64(st.current_entries) {
+				i64(1)
+			} else {
+				i64(0)
+			}
+		}
+		's3fifo_invalid_config' {
+			max_e := int(ctx.when_int(case_id, 'int_limit')!)
+			if mut c := cache.new_cache[u64, int](cache.CacheConfig{
+				max_entries:       max_e
+				max_weight:        16
+				admission:         .s3fifo
+				small_max_entries: 0
+				small_max_weight:  4
+				ghost_max_entries: 4
+				seed:              seed
+				clock:             bctx.system_monotonic_source()
+			}, hash.hash_u64_key, hash.eq_u64) {
+				c.destroy()
+			} else {
+				ok = false
+				err_code = '${errors.code_of(err)}'
+				category = errors.code_name(errors.category_of(err))
+				errors.destroy_error(err)
+			}
+			mut all_rejected := true
+			all_rejected = all_rejected && check_s3fifo_invalid_cfg(cache.CacheConfig{
+				max_entries:       max_e
+				max_weight:        16
+				admission:         .s3fifo
+				small_max_entries: max_e + 1
+				small_max_weight:  4
+				ghost_max_entries: 4
+				seed:              seed
+				clock:             bctx.system_monotonic_source()
+			})
+			all_rejected = all_rejected && check_s3fifo_invalid_cfg(cache.CacheConfig{
+				max_entries:       max_e
+				max_weight:        16
+				admission:         .s3fifo
+				small_max_entries: 1
+				small_max_weight:  0
+				ghost_max_entries: 4
+				seed:              seed
+				clock:             bctx.system_monotonic_source()
+			})
+			all_rejected = all_rejected && check_s3fifo_invalid_cfg(cache.CacheConfig{
+				max_entries:       max_e
+				max_weight:        16
+				admission:         .s3fifo
+				small_max_entries: 1
+				small_max_weight:  17
+				ghost_max_entries: 4
+				seed:              seed
+				clock:             bctx.system_monotonic_source()
+			})
+			all_rejected = all_rejected && check_s3fifo_invalid_cfg(cache.CacheConfig{
+				max_entries:       max_e
+				max_weight:        16
+				admission:         .s3fifo
+				small_max_entries: 1
+				small_max_weight:  4
+				ghost_max_entries: 0
+				seed:              seed
+				clock:             bctx.system_monotonic_source()
+			})
+			bool_out = all_rejected
+		}
+		's3fifo_weighted_ttl' {
+			t0 := u64(ctx.when_int(case_id, 'int_input')!)
+			ttl := u64(ctx.when_int(case_id, 'int_arg')!)
+			t_exp := u64(ctx.when_int(case_id, 'int_limit')!)
+			max_w := u64(ctx.when_int(case_id, 'int_extra')!)
+			mut clk := &DriftManualClock{
+				now: t0
+			}
+			defer {
+				unsafe { free(clk) }
+			}
+			clk_ref := bctx.new_monotonic_source(drift_clock_now, voidptr(clk), 1)!
+			mut c := cache.new_cache[u64, int](cache.CacheConfig{
+				max_entries:       4
+				max_weight:        max_w
+				admission:         .s3fifo
+				small_max_entries: 1
+				small_max_weight:  4
+				ghost_max_entries: 4
+				seed:              seed
+				clock:             clk_ref
+			}, hash.hash_u64_key, hash.eq_u64)!
+			defer {
+				c.destroy()
+			}
+			// Fill weight budget 6 + 2 + 2 = 10; then insert weight 4 with TTL -> triggers
+			// weighted eviction of Small keys 2 and 3 (evictions == 2) while keeping Main key 1.
+			drift_s3_set(mut c, 1, 100, 6, cache.no_expiry())!
+			drift_s3_set(mut c, 2, 200, 2, cache.no_expiry())!
+			drift_s3_set(mut c, 3, 300, 2, cache.ttl_expiry(ttl)!)!
+			drift_s3_set(mut c, 4, 400, 4, cache.ttl_expiry(ttl)!)!
+			evicted_victims := c.peek(2) == none && c.peek(3) == none
+			clk.now = t_exp
+			_ = c.expire(t_exp)!
+			st := c.stats()
+			int_out = i64(st.evictions)
+			int_sec = i64(st.expirations)
+			int_ter = i64(st.current_weight)
+			bool_out = evicted_victims && (c.peek(1) or { -1 }) == 100 && st.current_entries == 1
+			bool_sec = st.inserts == st.evictions + st.expirations + u64(st.current_entries)
+		}
+		's3fifo_peek_no_freq' {
+			max_e := int(ctx.when_int(case_id, 'int_limit')!)
+			max_w := u64(ctx.when_int(case_id, 'int_extra')!)
+			mut c := cache.new_cache[u64, int](cache.CacheConfig{
+				max_entries:       max_e
+				max_weight:        max_w
+				admission:         .s3fifo
+				small_max_entries: 1
+				small_max_weight:  2
+				ghost_max_entries: max_e
+				seed:              seed
+				clock:             bctx.system_monotonic_source()
+			}, hash.hash_u64_key, hash.eq_u64)!
+			defer {
+				c.destroy()
+			}
+			drift_s3_set(mut c, 1, 10, 2, cache.no_expiry())!
+			drift_s3_set(mut c, 2, 20, 2, cache.no_expiry())!
+			drift_s3_set(mut c, 3, 30, 2, cache.no_expiry())!
+			// Peek key 1 (must NOT increment freq OR alter stats) and get key 2 (increments freq=1).
+			st_pre_peek := c.stats()
+			int_out = i64(c.peek(1) or { -1 })
+			st_post_peek := c.stats()
+			peek_stats_unchanged := st_post_peek.hits == st_pre_peek.hits
+				&& st_post_peek.misses == st_pre_peek.misses
+				&& st_post_peek.evictions == st_pre_peek.evictions
+				&& st_post_peek.inserts == st_pre_peek.inserts
+			_ = c.get(2)
+			// Insert keys 4 and 5 -> evicts Small tail key 1 (freq=0), promotes key 2 to Main.
+			drift_s3_set(mut c, 4, 40, 2, cache.no_expiry())!
+			drift_s3_set(mut c, 5, 50, 2, cache.no_expiry())!
+			st_final := c.stats()
+			conserved := st_final.inserts == st_final.evictions + st_final.expirations +
+				u64(st_final.current_entries) && st_final.current_entries == max_e
+			int_sec = if peek_stats_unchanged && conserved { i64(1) } else { i64(0) }
+			bool_out = c.peek(1) != none
+			bool_sec = c.peek(2) != none
+		}
 		else {
 			return error('unsupported operation: ${op}')
 		}
@@ -331,6 +542,10 @@ fn test_collections_cache_contract() ! {
 		'cache-backwards-clock-expire-rejected',
 		'cache-unset-expiry-mode-rejected',
 		'cache-stats-accounting-conservation',
+		's3fifo-scan-resistance-and-ghost-promotion',
+		's3fifo-invalid-config-rejected',
+		's3fifo-weighted-eviction-and-ttl-expiry',
+		's3fifo-peek-preserves-freq-and-stats-conservation',
 	]
 	outcome := drift_v.run_drift_case(drift_v.RunOptions{
 		contract: 'collections-cache'

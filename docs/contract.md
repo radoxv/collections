@@ -5,9 +5,9 @@ contracts (pinned CLI in `tools/drift/cli-version`, pinned source revision in `t
 `README.md` and `docs/modules/*.md` explain the API; they never override
 approved contracts.
 
-## Contract Plan (12 Modules / 131 Cases)
+## Contract Plan (12 Modules / 140 Cases)
 
-All 12 contracts (131 total cases) use the typed `collections-api@1` profile
+All 12 contracts (140 total cases) use the typed `collections-api@1` profile
 (`.drift/profiles/collections-api@1.toml`), where:
 - Every case has explicit `when.*` inputs and its exact step-by-step scenario
   documented in the registry below (DRIFT 0.3 canonical TOML forbids inline `#`
@@ -26,15 +26,15 @@ All 12 contracts (131 total cases) use the typed `collections-api@1` profile
 | `.drift/contracts/collections-queue.toml` | `collections.queue` | `queue/**` | 10 |
 | `.drift/contracts/collections-bitset.toml` | `collections.bitset` | `bitset/**` | 10 |
 | `.drift/contracts/collections-hash.toml` | `collections.hash` | `hash/**` | 10 |
-| `.drift/contracts/collections-tree.toml` | `collections.tree` | `tree/**` | 12 |
-| `.drift/contracts/collections-cache.toml` | `collections.cache` | `cache/**` | 10 |
+| `.drift/contracts/collections-tree.toml` | `collections.tree` | `tree/**` | 17 |
+| `.drift/contracts/collections-cache.toml` | `collections.cache` | `cache/**` | 14 |
 | `.drift/contracts/collections-text.toml` | `collections.text` | `text/**` | 10 |
 | `.drift/contracts/collections-probability.toml` | `collections.probability` | `probability/**` | 13 |
 | `.drift/contracts/collections-persistent.toml` | `collections.persistent` | `persistent/**` | 10 |
 | `.drift/contracts/collections-spatial.toml` | `collections.spatial` | `spatial/**` | 10 |
 | `.drift/contracts/collections-search.toml` | `collections.search` | `search/**` | 14 |
 
-## Case Scenario Registry (131 Cases)
+## Case Scenario Registry (140 Cases)
 
 
 ### `collections-bitset`
@@ -62,6 +62,10 @@ All 12 contracts (131 total cases) use the typed `collections-api@1` profile
 - **`cache-backwards-clock-expire-rejected`:** Cache observes t=2000 via get/set, then explicit expire(1999) fails 20605 atomically leaving entry intact (len=1).
 - **`cache-unset-expiry-mode-rejected`:** Cache.set with zero-value ExpirySpec{} (.unset) fails closed with err_invalid_expiry (20604) leaving len=0.
 - **`cache-stats-accounting-conservation`:** Cache(max_entries=2, max_weight=4, .always_admit); 3 inserts (1 eviction), 2 hits, 1 miss -> verify exact CacheStats conservation (hits=2, misses=1, evictions=1, current_entries=2).
+- **`s3fifo-scan-resistance-and-ghost-promotion`:** Cache(max_entries=4, small_max_entries=1, ghost_max_entries=4, .s3fifo); hit key 1, flood 12 one-hit-wonder scan keys 100..111 -> key 1 survives in Main (`bool_output=true`); verify evicted key 108 is absent (`peek(108)==none`), re-insert 108 as a fresh insert (`inserts+1, updates unchanged`) promoting via Ghost into Main, flood 4 cold keys 200..203 -> non-ghost 200 evicted while 108 survives (`bool_secondary=true`), len=4 and stats conserved (`int_secondary=1`).
+- **`s3fifo-invalid-config-rejected`:** CacheConfig with `admission=.s3fifo` and `small_max_entries=0` fails closed with `err_invalid_config` (20601); invalid `small_max_entries > max_entries`, `small_max_weight=0`, `small_max_weight > max_weight`, and `ghost_max_entries=0` all fail with 20601 (`bool_output=true`).
+- **`s3fifo-weighted-eviction-and-ttl-expiry`:** Cache(max_entries=4, max_weight=10, small_max_entries=1, small_max_weight=4, .s3fifo); insert heavy key 1 (w=6 -> Main), key 2 (w=2), key 3 (w=2, TTL=500), then key 4 (w=4, TTL=500) -> triggers weighted eviction of Small victims 2 and 3 (`evictions=2`), advance monotonic clock to 1500 and sweep `expire(1500)` -> expires key 4 (`expirations=1`) leaving heavy key 1 (`weight=6`, `len=1`, stats conserved).
+- **`s3fifo-peek-preserves-freq-and-stats-conservation`:** Cache(max_entries=3, max_weight=6, small_max_entries=1, .s3fifo); insert keys 1, 2, 3 (w=2); `peek(1)->10` leaves stats and `freq(1)=0` unchanged while `get(2)` bumps `freq(2)=1`; inserting 4 and 5 evicts peeked-only key 1 (`bool_output=false`) while promoting key 2 to Main (`bool_secondary=true`) with stats conserved (`int_secondary=1`).
 
 ### `collections-core`
 
@@ -203,6 +207,11 @@ All 12 contracts (131 total cases) use the typed `collections-api@1` profile
 - **`heap-replace-top-empty-rejected`:** Heap.replace_top(5) on empty heap fails closed with err_empty (20508).
 - **`radix-cursor-compressed-edge-and-prune`:** RadixTree with ("/api/v1", 100), ("/api/v1/users", 200), ("/api/v2/items", 300); stepping 1 byte into compressed edge "/api/v" reports mid-edge no-value (bool_output=false) and prefix_count=3 (int_output); pruning child 0 yields child_count=0 (int_tertiary) while sibling child 1 steps "/items" to 300 (int_secondary).
 - **`radix-cursor-invalidated-after-mutation`:** RadixCursor stepped to "/api/v1" reads value 100 (int_output); after rt.set("/api/v1", 999), subsequent step_byte fails closed with err_iterator_invalidated (20507, conflict).
+- **`art-adaptive-node-growth-and-hysteresis-shrink`:** Art with 60 keys sharing prefix 'K' exercises `Node4->16->48->256` growth jumps at 5/17/49 (`int_output=60`) and deletes 57 keys verifying exact `byte_len()` hysteresis shrink at 37/12/3 (no shrink at 38/13/4 and no growth oscillation on +1 re-insert, `int_secondary=3`), then deletes remaining 3 keys reaching `byte_len()==0` (`int_tertiary=0`, `node_count()==0`, `bool_output=true`).
+- **`art-path-compression-empty-binary-and-longest-prefix`:** Art with empty key `""`, binary `"\x00\x01\x00"`, `"/"`, `"/api/v1"`, `"/api/v1/users"`; `longest_prefix("/api/v1/users/42")` returns `(13, 200)`, removing `"/api/v1/users"` falls back to `(7, 100)`, and empty/NUL-bearing keys round-trip intact (`bool_output=true`).
+- **`art-prefix-scan-into-lex-order-and-buffer-atomic`:** Art with `"/a/2"->30`, `"/a"->10`, `"/a/1"->20`, `"/b"->99`; `prefix_scan_into("/a")` emits 3 entries in exact byte-lex order `[10, 20, 30]`, while undersized `out` (len 2) and undersized `key_buf` (len 5) both fail atomically with `err_buffer_too_small` (20510) leaving every sentinel entry and byte untouched (`bool_output=true`).
+- **`art-duplicate-and-max-nodes-limit-atomic`:** Art(`max_nodes=1`) with `"/a"` and `"/a/1"` rejects duplicate `insert("/a")` with `err_duplicate_key` (20504) and rejects `insert("/b")` requiring a second internal node with `err_full` (20503, `limit_exceeded`), leaving `len=2`, `node_count=1`, and stored values untouched (`bool_output=true`).
+- **`art-invalid-config-and-zero-value-rejected`:** `new_art` with `max_nodes=0` fails closed with `err_invalid_config` (20501); zero-value `Art[int]{}.insert` fails closed with `err_uninitialized` (20502, `bool_output=true`).
 
 
 ## Governance Rules

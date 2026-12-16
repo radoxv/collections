@@ -94,8 +94,8 @@ See [`examples/basic/main.v`](examples/basic/main.v) for a full tour across all
 | [Queue](docs/modules/queue.md) | `import collections.queue` | Local `Ring[T]`, concurrent cancelable `Queue[T]`, lock-free `SpscQueue[T]`, `MpscQueue[T]` |
 | [BitSet](docs/modules/bitset.md) | `import collections.bitset` | Fixed `BitSet`, Roaring `Bitmap` (adaptive galloping intersection), `RankIndex`, `SelectIndex` (`select` / `select_zero`) |
 | [Hash](docs/modules/hash.md) | `import collections.hash` | Keyed SipHash-2-4 `HashBuilder`, Swiss-metadata `HashMap[K, V]`, `HashSet[T]`, `RobinHoodMap[K, V]` |
-| [Tree](docs/modules/tree.md) | `import collections.tree` | `BTree[K, V]`, `RadixTree[V]` + zero-alloc `RadixCursor[V]`, `IntervalTree[T]`, binary `Heap[T]` |
-| [Cache](docs/modules/cache.md) | `import collections.cache` | Weight-bounded `LruCache[K, V]`, `TinyLfuPolicy`, monotonic TTL `Cache[K, V]` |
+| [Tree](docs/modules/tree.md) | `import collections.tree` | `BTree[K, V]`, `RadixTree[V]` + zero-alloc `RadixCursor[V]`, `Art[V]` (Adaptive Radix Tree), `IntervalTree[T]`, binary `Heap[T]` |
+| [Cache](docs/modules/cache.md) | `import collections.cache` | Weight-bounded `LruCache[K, V]`, `TinyLfuPolicy`, monotonic TTL `Cache[K, V]` (LRU / TinyLFU / S3-FIFO) |
 | [Text](docs/modules/text.md) | `import collections.text` | UTF-8 `Rope`, `TextIndex`, bounded `Interner` (`SymbolId`), `GapBuffer` |
 | [Probability](docs/modules/probability.md) | `import collections.probability` | Seeded `Bloom`, `CountMin`, `Hll` (HyperLogLog), `CuckooFilter`, static `BinaryFuse8` / `BinaryFuse16` |
 | [Persistent](docs/modules/persistent.md) | `import collections.persistent` | Ref-counted `PersistentMap[K, V]`, `PersistentVector[T]`, `PersistentSet[T]`, `Transient*` builders |
@@ -112,7 +112,7 @@ See [`examples/basic/main.v`](examples/basic/main.v) for a full tour across all
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (12 contracts / 131
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (12 contracts / 140
 cases). Install `radoxv/base` and `radoxv/memory` in
 `~/.vmodules` or as sibling checkouts.
 
