@@ -13,7 +13,7 @@ import audits, external consumer probes, and owner-controlled DRIFT gates.
 | `make ext-probe` | External `VMODULES` consumer importing `collections` and all 11 submodules | Compiles and **executes** cleanly under both default GC and `-gc none` + ASan/LSan/UBSan (`0` leaks) |
 | `make fmt` | Root `*.v`, 11 submodules, `examples/`, `tools/bench/` | 0 formatting diffs (`v fmt -verify`) |
 | `make vet` | Per-file `v vet` across root `*.v`, 11 submodules, `examples/`, `tools/bench/` (matches CI) | 0 diagnostics (empty stdout/stderr) |
-| `make bench` | Differential benchmarks (`tools/bench/collections_bench.v`) under `-prod -cflags -ffp-contract=off -gc none` | Quality-equivalence assertions pass; median/IQR reported ([`docs/benchmarks.md`](benchmarks.md)) |
+| `make bench` | Differential benchmarks (`tools/bench/collections_bench.v`) under `-prod -cflags '-ffp-contract=off -fno-lto' -gc none` | Quality-equivalence assertions pass; median/IQR reported ([`docs/benchmarks.md`](benchmarks.md)) |
 | `make test` (`python3 tools/test.py`) | Every `*_test.v` + `examples/**/main.v` (GC default) | All unit, boundary, negative, model, and law tests pass; examples exit 0 |
 | `make lsan` | Every module `*_test.v` and `examples/*/main.v` compiled under `-gc none` with GCC ASan/LSan/UBSan | **0 leaks** (`LSAN_OPTIONS=exitcode=23`), 0 ASan/UBSan/UAF/OOB findings |
 | `make tsan` | `queue/{queue_test,queue_laws_test}.v`, `cache/{cache_test,cache_laws_test}.v`, `persistent/{persistent_test,persistent_laws_test}.v`, `slots/slots_test.v`, `text/text_test.v` under `-gc none` with GCC ThreadSanitizer and `setarch -R` | 0 data races reported |

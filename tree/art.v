@@ -664,9 +664,11 @@ fn (mut a Art[V]) upsert(key string, value V, allow_overwrite bool) ! {
 				lcp++
 			}
 			mut n4 := a.alloc_n4()!
-			a.set_hdr_prefix(mut n4.hdr, unsafe { key.str + depth }, lcp) or {
-				a.free_internal_shallow(voidptr(n4))
-				return err
+			if lcp > 0 {
+				a.set_hdr_prefix(mut n4.hdr, unsafe { key.str + depth }, lcp) or {
+					a.free_internal_shallow(voidptr(n4))
+					return err
+				}
 			}
 			new_l := a.new_leaf(key, value) or {
 				a.free_ext_bytes(n4.hdr.prefix_ext, n4.hdr.prefix_len)
@@ -719,9 +721,11 @@ fn (mut a Art[V]) upsert(key string, value V, allow_overwrite bool) ! {
 					return errors.new_literal(err_full, .limit_exceeded, 'art node limit exceeded')
 				}
 				mut n4 := a.alloc_n4()!
-				a.set_hdr_prefix(mut n4.hdr, unsafe { key.str + depth }, m) or {
-					a.free_internal_shallow(voidptr(n4))
-					return err
+				if m > 0 {
+					a.set_hdr_prefix(mut n4.hdr, unsafe { key.str + depth }, m) or {
+						a.free_internal_shallow(voidptr(n4))
+						return err
+					}
 				}
 				old_b := art_hdr_prefix_byte(hdr, m)
 				old_rem := hdr.prefix_len - m - 1
@@ -1144,38 +1148,23 @@ fn (mut a Art[V]) dec_subtree_until(key string, stop_node voidptr, include_stop 
 	}
 }
 
-// prune_empty_along_path eliminates any ancestor that became empty after a
-// defensive non-collapsed child removal, using zero heap allocations.
-fn (mut a Art[V]) prune_empty_along_path(key string, allow_shrink bool) {
-	for a.root != unsafe { nil } && art_node_kind(a.root) != art_kind_leaf {
+// detach_empty_slot_along_path iteratively removes a freed child slot from its
+// parent node (cascading upward if ancestors also become empty); traversal uses
+// zero heap allocations, while optional shrink/prefix-merge inside
+// remove_child_with_shrink falls back safely without losing keys on OOM.
+fn (mut a Art[V]) detach_empty_slot_along_path(key string, start_slot &voidptr, allow_shrink bool) {
+	mut target_slot := start_slot
+	for target_slot != &a.root && a.root != unsafe { nil }
+		&& art_node_kind(a.root) != art_kind_leaf {
 		mut slot := &a.root
-		mut parent_slot := unsafe { &voidptr(nil) }
-		mut parent_node := unsafe { nil }
-		mut parent_byte := u8(0)
 		mut depth := 0
-		mut pruned := false
+		mut detached := false
 		for {
 			cur := unsafe { *slot }
 			if cur == unsafe { nil } || art_node_kind(cur) == art_kind_leaf {
 				break
 			}
 			hdr := art_node_hdr(cur)
-			if hdr.subtree_vals == 0 {
-				if parent_node == unsafe { nil } {
-					a.free_ext_bytes(hdr.prefix_ext, hdr.prefix_len)
-					a.free_internal_shallow(cur)
-					a.root = unsafe { nil }
-				} else {
-					a.free_ext_bytes(hdr.prefix_ext, hdr.prefix_len)
-					a.free_internal_shallow(cur)
-					new_p := a.remove_child_with_shrink(parent_node, parent_byte, allow_shrink)
-					unsafe {
-						*parent_slot = new_p
-					}
-				}
-				pruned = true
-				break
-			}
 			depth += hdr.prefix_len
 			if depth >= key.len {
 				break
@@ -1185,13 +1174,22 @@ fn (mut a Art[V]) prune_empty_along_path(key string, allow_shrink bool) {
 			if next_slot == unsafe { nil } {
 				break
 			}
-			parent_slot = slot
-			parent_node = cur
-			parent_byte = b
+			if next_slot == target_slot {
+				new_cur := a.remove_child_with_shrink(cur, b, allow_shrink)
+				if new_cur != unsafe { nil } || slot == &a.root {
+					unsafe {
+						*slot = new_cur
+					}
+					return
+				}
+				target_slot = slot
+				detached = true
+				break
+			}
 			slot = next_slot
 			depth++
 		}
-		if !pruned {
+		if !detached {
 			break
 		}
 	}
@@ -1284,11 +1282,12 @@ fn (mut a Art[V]) remove_impl(key string, allow_shrink bool) ?V {
 			}
 		} else {
 			new_parent := a.remove_child_with_shrink(parent_node, parent_byte, allow_shrink)
-			unsafe {
-				*parent_slot = new_parent
-			}
-			if new_parent == unsafe { nil } {
-				a.prune_empty_along_path(key, allow_shrink)
+			if new_parent != unsafe { nil } || parent_slot == &a.root {
+				unsafe {
+					*parent_slot = new_parent
+				}
+			} else {
+				a.detach_empty_slot_along_path(key, parent_slot, allow_shrink)
 			}
 		}
 		return val
@@ -1299,11 +1298,12 @@ fn (mut a Art[V]) remove_impl(key string, allow_shrink bool) ?V {
 	a.free_leaf(l)
 	a.count--
 	new_parent := a.remove_child_with_shrink(parent_node, parent_byte, allow_shrink)
-	unsafe {
-		*parent_slot = new_parent
-	}
-	if new_parent == unsafe { nil } {
-		a.prune_empty_along_path(key, allow_shrink)
+	if new_parent != unsafe { nil } || parent_slot == &a.root {
+		unsafe {
+			*parent_slot = new_parent
+		}
+	} else {
+		a.detach_empty_slot_along_path(key, parent_slot, allow_shrink)
 	}
 	return val
 }

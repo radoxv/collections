@@ -23,6 +23,7 @@ pub const err_overflow = 20110
 const slot_free = u8(0)
 const slot_occupied = u8(1)
 const slot_retired = u8(2)
+const max_u32_count = u64(max_u32) + 1
 
 struct StoreIdCounter {
 mut:
@@ -153,6 +154,9 @@ mut:
 pub fn new_slot_map[T](cfg SlotMapConfig) !SlotMap[T] {
 	if cfg.capacity < 1 || cfg.max_generation == 0 || cfg.wrap_policy == .unset {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid slot map config')
+	}
+	if u64(cfg.capacity) > max_u32_count {
+		return errors.new_literal(err_overflow, .invalid_input, 'slot map capacity exceeds u32 index range')
 	}
 	mut meta := alloc_buffer[SlotMeta](cfg.capacity)!
 	mut ok := false
@@ -486,6 +490,9 @@ pub fn new_sparse_set[T](cfg SparseSetConfig) !SparseSet[T] {
 	if cfg.universe < 1 || cfg.capacity < 1 || cfg.capacity > cfg.universe {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid sparse set config')
 	}
+	if u64(cfg.universe) > max_u32_count {
+		return errors.new_literal(err_overflow, .invalid_input, 'sparse set universe exceeds u32 index range')
+	}
 	mut sparse := alloc_buffer[u32](cfg.universe)!
 	mut ok := false
 	defer {
@@ -709,6 +716,9 @@ mut:
 pub fn new_dense_store[T](cfg SlotMapConfig) !DenseStore[T] {
 	if cfg.capacity < 1 || cfg.max_generation == 0 || cfg.wrap_policy == .unset {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'invalid dense store config')
+	}
+	if u64(cfg.capacity) > max_u32_count {
+		return errors.new_literal(err_overflow, .invalid_input, 'dense store capacity exceeds u32 index range')
 	}
 	mut slots := alloc_buffer[DenseSlotMeta](cfg.capacity)!
 	mut ok := false

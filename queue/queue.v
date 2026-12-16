@@ -959,7 +959,7 @@ pub fn (mut q SpscQueue[T]) try_push(value T) !bool {
 		return errors.new_literal(err_closed, .closed, 'spsc queue is closed')
 	}
 	pos := pos_raw & queue_pos_mask
-	if pos >= (queue_closed_bit - 1) {
+	if pos > queue_pos_mask - u64(st.capacity) {
 		return errors.new_literal(err_overflow, .invalid_input, 'queue sequence exhausted')
 	}
 	idx := int(pos % u64(st.capacity))
@@ -1178,7 +1178,7 @@ pub fn (mut q MpscQueue[T]) try_push(value T) !bool {
 			return errors.new_literal(err_closed, .closed, 'mpsc queue is closed')
 		}
 		pos := pos_raw & queue_pos_mask
-		if pos >= (queue_closed_bit - 1) {
+		if pos > queue_pos_mask - u64(st.capacity) {
 			return errors.new_literal(err_overflow, .invalid_input, 'queue sequence exhausted')
 		}
 		idx := int(pos % u64(st.capacity))

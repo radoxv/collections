@@ -569,27 +569,27 @@ mut:
 	initialized bool
 }
 
-fn implicit_btree_build[T](items []T, block_len i64, mut keys memory.Buffer[T], mut orig memory.Buffer[int], k i64, i int) int {
+fn implicit_btree_build[T](items []T, block_len u64, mut keys memory.Buffer[T], mut orig memory.Buffer[int], k u64, i int) int {
 	mut cur_i := i
-	base := k * block_len
-	n64 := i64(items.len)
-	if base >= n64 {
+	n64 := u64(items.len)
+	if n64 == 0 || k > (n64 - 1) / block_len {
 		return cur_i
 	}
+	base := k * block_len
 	rem := n64 - base
 	valid := if rem < block_len { int(rem) } else { int(block_len) }
-	child_base := k * (block_len + 1) + 1
+	child_base := base + k + 1
 	for j in 0 .. valid {
-		cur_i = implicit_btree_build[T](items, block_len, mut keys, mut orig, child_base + i64(j),
+		cur_i = implicit_btree_build[T](items, block_len, mut keys, mut orig, child_base + u64(j),
 			cur_i)
 		slot := int(base) + j
 		keys.set(slot, items[cur_i]) or {}
 		orig.set(slot, cur_i) or {}
 		cur_i++
 	}
-	if valid == int(block_len) {
-		cur_i = implicit_btree_build[T](items, block_len, mut keys, mut orig, child_base + block_len,
-			cur_i)
+	if u64(valid) == block_len {
+		cur_i = implicit_btree_build[T](items, block_len, mut keys, mut orig,
+			child_base + block_len, cur_i)
 	}
 	return cur_i
 }
@@ -636,7 +636,7 @@ pub fn new_implicit_btree[T](items []T, block_len int, cmp collections.CompareFn
 	for i in 0 .. n {
 		vals.set(i, items[i])!
 	}
-	_ = implicit_btree_build[T](items, i64(block_len), mut keys, mut orig, 0, 0)
+	_ = implicit_btree_build[T](items, u64(block_len), mut keys, mut orig, u64(0), 0)
 	ok = true
 	return ImplicitBTree[T]{
 		keys:        keys
@@ -686,14 +686,12 @@ pub fn (t &ImplicitBTree[T]) lower_bound(key T) int {
 		return 0
 	}
 	mut best_orig := t.count
-	mut k := i64(0)
-	b64 := i64(t.block_len_)
-	n64 := i64(t.count)
-	for {
+	mut k := u64(0)
+	b64 := u64(t.block_len_)
+	n64 := u64(t.count)
+	max_k := (n64 - 1) / b64
+	for k <= max_k {
 		base := k * b64
-		if base >= n64 {
-			break
-		}
 		rem := n64 - base
 		valid := if rem < b64 { int(rem) } else { t.block_len_ }
 		base_i := int(base)
@@ -711,7 +709,7 @@ pub fn (t &ImplicitBTree[T]) lower_bound(key T) int {
 		if lo < valid {
 			best_orig = t.orig_idx.at(base_i + lo) or { t.count }
 		}
-		k = k * (b64 + 1) + 1 + i64(lo)
+		k = base + k + 1 + u64(lo)
 	}
 	return best_orig
 }
@@ -832,13 +830,16 @@ pub fn new_prefix_index(items []string, collation Collation) !PrefixIndex {
 	if collation == .unset {
 		return errors.new_literal(err_invalid_config, .invalid_input, 'prefix_index collation must not be unset')
 	}
-	mut total_bytes := i64(0)
+	mut total_bytes := u64(0)
 	for item in items {
 		if item.len > 0 && !text.is_valid_utf8(unsafe { item.str.vbytes(item.len) }) {
 			return errors.new_literal(err_invalid_utf8, .invalid_input, 'invalid utf-8 in prefix_index input')
 		}
-		total_bytes += i64(item.len)
-		if total_bytes > i64(max_int) {
+		total_bytes = memory.checked_add_u64(total_bytes, u64(item.len)) or {
+			errors.destroy_error(err)
+			return errors.new_literal(err_overflow, .invalid_input, 'prefix_index total bytes overflow')
+		}
+		if total_bytes > u64(max_int) {
 			return errors.new_literal(err_overflow, .invalid_input, 'prefix_index total bytes overflow')
 		}
 	}

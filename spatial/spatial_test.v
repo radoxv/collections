@@ -393,3 +393,87 @@ fn test_bvh_subnormal_ray_slab_and_query_bounds_into() ! {
 	assert out[0].bounds == Bounds3{0.0, 0.0, 0.0, 1.0, 1.0, 1.0}
 	assert out[1].item == -999
 }
+
+fn test_quadtree_and_bvh_large_finite_coords_midpoint_no_inf() ! {
+	// Positive extreme coordinates where (min + max) overflows f64 to +Inf while (max - min) is finite.
+	w_pos := new_bounds2(1e308, 1e308, 1.5e308, 1.5e308)!
+	mut qt_pos := new_quad_tree[int](QuadTreeConfig{
+		world:      w_pos
+		max_depth:  4
+		bucket_cap: 1
+		max_items:  8
+	})!
+	defer {
+		qt_pos.destroy()
+	}
+	b1 := new_bounds2(1.05e308, 1.05e308, 1.1e308, 1.1e308)!
+	b2 := new_bounds2(1.3e308, 1.3e308, 1.4e308, 1.4e308)!
+	qt_pos.insert(b1, 1)!
+	qt_pos.insert(b2, 2)!
+	// Disjoint items in bottom-left vs top-right must split cleanly in 1 level (5 nodes),
+	// and every node bound must remain strictly finite and non-inverted.
+	assert qt_pos.node_len == 5
+	for i in 0 .. qt_pos.node_len {
+		n := qt_pos.nodes.at(i)!
+		validate_bounds2(n.bounds)!
+	}
+	mut out := []SpatialHit2[int]{len: 4}
+	defer {
+		unsafe { out.free() }
+	}
+	assert qt_pos.query_into(b1, mut out)! == 1 && out[0].item == 1
+	assert qt_pos.query_into(b2, mut out)! == 1 && out[0].item == 2
+
+	// Negative extreme coordinates where (min + max) overflows f64 to -Inf.
+	w_neg := new_bounds2(-1.5e308, -1.5e308, -1e308, -1e308)!
+	mut qt_neg := new_quad_tree[int](QuadTreeConfig{
+		world:      w_neg
+		max_depth:  4
+		bucket_cap: 1
+		max_items:  8
+	})!
+	defer {
+		qt_neg.destroy()
+	}
+	bn1 := new_bounds2(-1.4e308, -1.4e308, -1.3e308, -1.3e308)!
+	bn2 := new_bounds2(-1.1e308, -1.1e308, -1.05e308, -1.05e308)!
+	qt_neg.insert(bn1, 11)!
+	qt_neg.insert(bn2, 22)!
+	assert qt_neg.node_len == 5
+	for i in 0 .. qt_neg.node_len {
+		n := qt_neg.nodes.at(i)!
+		validate_bounds2(n.bounds)!
+	}
+	assert qt_neg.query_into(bn1, mut out)! == 1 && out[0].item == 11
+	assert qt_neg.query_into(bn2, mut out)! == 1 && out[0].item == 22
+
+	// BVH centroid must stay finite for extreme same-sign and opposite-sign coordinates.
+	box_pos := new_bounds3(1e308, 1e308, 1e308, 1.5e308, 1.5e308, 1.5e308)!
+	box_neg := new_bounds3(-1.5e308, -1.5e308, -1.5e308, -1e308, -1e308, -1e308)!
+	box_span := new_bounds3(-1e308, -1e308, -1e308, 1e308, 1e308, 1e308)!
+	for axis in 0 .. 3 {
+		cp := centroid_axis(box_pos, axis)
+		cn := centroid_axis(box_neg, axis)
+		cs := centroid_axis(box_span, axis)
+		assert is_finite_f64(cp) && cp >= 1e308 && cp <= 1.5e308
+		assert is_finite_f64(cn) && cn >= -1.5e308 && cn <= -1e308
+		assert is_finite_f64(cs) && cs == 0.0
+	}
+
+	// Ordinary finite pairs must stay bit-identical to (a + b) * 0.5 (zero 1-ULP drift).
+	assert finite_midpoint(0.1, 0.7) == (0.1 + 0.7) * 0.5
+	assert finite_midpoint(23.2, 59.5) == (23.2 + 59.5) * 0.5
+	assert finite_midpoint(36.7, 46.0) == (36.7 + 46.0) * 0.5
+	assert finite_midpoint(23.2, 59.5) == finite_midpoint(36.7, 46.0)
+
+	// Degenerate, signed-zero, subnormal, and max_f64 endpoints stay finite and contained.
+	assert finite_midpoint(-0.0, 0.0) == 0.0
+	assert finite_midpoint(42.5, 42.5) == 42.5
+	sub := math.ldexp(1.0, -1070)
+	sub_mid := finite_midpoint(sub, 3.0 * sub)
+	assert is_finite_f64(sub_mid) && sub_mid >= sub && sub_mid <= 3.0 * sub
+	max_mid := finite_midpoint(math.max_f64, math.max_f64)
+	assert is_finite_f64(max_mid) && max_mid == math.max_f64
+	neg_max_mid := finite_midpoint(-math.max_f64, -math.max_f64)
+	assert is_finite_f64(neg_max_mid) && neg_max_mid == -math.max_f64
+}

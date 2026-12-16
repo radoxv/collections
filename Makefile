@@ -39,7 +39,7 @@ vet: vmod-shim
 
 bench: vmod-shim
 	@mkdir -p .build/bench
-	VMODULES='$(VMODULES_PATH)' '$(V)' -W -prod -cflags -ffp-contract=off -gc none -o .build/bench/collections_bench tools/bench/collections_bench.v
+	VMODULES='$(VMODULES_PATH)' '$(V)' -W -prod -cflags '-ffp-contract=off -fno-lto' -gc none -o .build/bench/collections_bench tools/bench/collections_bench.v
 	.build/bench/collections_bench
 
 # Compile and run every module test binary AND public example directly under

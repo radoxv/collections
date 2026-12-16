@@ -17,7 +17,7 @@ Strict separation per Design Standard 0.2 Section 05 between local bounded
 | `err_closed` | `20204` | `.closed` | Push on closed concurrent queue, or pop on closed AND drained queue |
 | `err_canceled` | `20205` | `.canceled` | Blocking `Queue.push`/`pop` interrupted by `base.context.Context` cancellation |
 | `err_deadline_exceeded` | `20206` | `.timeout` | Blocking `Queue.push`/`pop` expired `base.context.Context` monotonic deadline |
-| `err_overflow` | `20207` | `.invalid_input` | Backing buffer size overflow |
+| `err_overflow` | `20207` | `.invalid_input` | Backing buffer size overflow or lock-free queue sequence exhaustion |
 | `err_budget_exceeded` | `20208` | `.limit_exceeded` | Optional `resources.Budget` denied allocation |
 | `err_invalid_context` | `20209` | `.invalid_input` | Blocking `Queue.push`/`pop` called with uninitialized `base.context.Context{}` |
 | `err_context_callbacks_full` | `20210` | `.limit_exceeded` | `ctx.on_cancel` rejected registration because context callback capacity is full |

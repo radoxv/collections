@@ -736,9 +736,18 @@ fn (mut q QuadTree[T]) ensure_node_cap(needed int) ! {
 	q.node_cap = new_cap
 }
 
+@[inline]
+fn finite_midpoint(a f64, b f64) f64 {
+	m := (a + b) * 0.5
+	if is_finite_f64(m) {
+		return m
+	}
+	return a * 0.5 + b * 0.5
+}
+
 fn quad_child_index(node Bounds2, item Bounds2) int {
-	mid_x := (node.min_x + node.max_x) * 0.5
-	mid_y := (node.min_y + node.max_y) * 0.5
+	mid_x := finite_midpoint(node.min_x, node.max_x)
+	mid_y := finite_midpoint(node.min_y, node.max_y)
 	in_left := item.max_x <= mid_x
 	in_right := !in_left && item.min_x >= mid_x
 	in_bottom := item.max_y <= mid_y
@@ -768,8 +777,8 @@ fn (mut q QuadTree[T]) split_node(node_idx int) ! {
 		}
 		q.ensure_node_cap(q.node_len + 4)!
 		node = q.nodes.at(cur_idx)!
-		mid_x := (node.bounds.min_x + node.bounds.max_x) * 0.5
-		mid_y := (node.bounds.min_y + node.bounds.max_y) * 0.5
+		mid_x := finite_midpoint(node.bounds.min_x, node.bounds.max_x)
+		mid_y := finite_midpoint(node.bounds.min_y, node.bounds.max_y)
 		child_depth := node.depth + 1
 		base := q.node_len
 
@@ -1106,9 +1115,9 @@ fn bounds3_union(a Bounds3, b Bounds3) Bounds3 {
 
 fn centroid_axis(b Bounds3, axis int) f64 {
 	match axis {
-		0 { return (b.min_x + b.max_x) * 0.5 }
-		1 { return (b.min_y + b.max_y) * 0.5 }
-		else { return (b.min_z + b.max_z) * 0.5 }
+		0 { return finite_midpoint(b.min_x, b.max_x) }
+		1 { return finite_midpoint(b.min_y, b.max_y) }
+		else { return finite_midpoint(b.min_z, b.max_z) }
 	}
 }
 

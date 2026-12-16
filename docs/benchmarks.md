@@ -69,7 +69,7 @@ V `-prod -gc none`:
 make vmod-shim
 V_C_ERROR_BUG_REPORT_DISABLED=1 \
   VMODULES="$PWD/.build/vmodules:$(dirname "$PWD"):$HOME/.vmodules" \
-  v -W -prod -cflags -ffp-contract=off -gc none \
+  v -W -prod -cflags '-ffp-contract=off -fno-lto' -gc none \
   -o .build/collections_bench tools/bench/collections_bench.v
 .build/collections_bench
 ```

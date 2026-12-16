@@ -967,3 +967,125 @@ fn test_spsc_cache_line_bytes_128() ! {
 	}
 	q.destroy()
 }
+
+fn assert_spsc_try_push(mut q SpscQueue[int], val int, expected bool) ! {
+	got := q.try_push(val)!
+	assert got == expected
+}
+
+fn assert_mpsc_try_push(mut q MpscQueue[int], val int, expected bool) ! {
+	got := q.try_push(val)!
+	assert got == expected
+}
+
+fn verify_spsc_mpsc_sequence_boundary_for_cap(cap int) ! {
+	last_safe := queue_pos_mask - u64(cap)
+
+	mut sq := new_spsc[int](SpscConfig{
+		capacity:         cap
+		cache_line_bytes: 64
+	})!
+	defer {
+		sq.close()
+		sq.destroy()
+	}
+	stdatomic.store_u64(sq.state.enqueue_ptr, last_safe)
+	stdatomic.store_u64(sq.state.dequeue_ptr, last_safe)
+	for i in 0 .. cap {
+		pos_i := last_safe + u64(i)
+		idx_i := int(pos_i % u64(cap))
+		stdatomic.store_u64(unsafe { &sq.state.slots[idx_i].seq }, pos_i * 2)
+	}
+	assert_spsc_try_push(mut sq, 42, true)!
+	v_s, ok_s := sq.try_pop()!
+	assert ok_s && v_s == 42
+	released_idx := int(last_safe % u64(cap))
+	assert stdatomic.load_u64(unsafe { &sq.state.slots[released_idx].seq }) == queue_pos_mask * 2
+
+	// Snapshot full queue state before rejection and verify error atomicity across retries.
+	enq_before := stdatomic.load_u64(sq.state.enqueue_ptr)
+	deq_before := stdatomic.load_u64(sq.state.dequeue_ptr)
+	mut seqs_before := []u64{cap: cap}
+	defer {
+		unsafe { seqs_before.free() }
+	}
+	for i in 0 .. cap {
+		seqs_before << stdatomic.load_u64(unsafe { &sq.state.slots[i].seq })
+	}
+	for _ in 0 .. 2 {
+		mut spsc_ovf := false
+		if _ := sq.try_push(43) {
+		} else {
+			assert errors.code_of(err) == err_overflow
+			errors.destroy_error(err)
+			spsc_ovf = true
+		}
+		assert spsc_ovf
+		assert stdatomic.load_u64(sq.state.enqueue_ptr) == enq_before
+		assert stdatomic.load_u64(sq.state.dequeue_ptr) == deq_before
+		for i in 0 .. cap {
+			assert stdatomic.load_u64(unsafe { &sq.state.slots[i].seq }) == seqs_before[i]
+		}
+	}
+	sq.close()
+	mut sq_closed := false
+	if _, _ := sq.try_pop() {
+	} else {
+		assert errors.code_of(err) == err_closed
+		errors.destroy_error(err)
+		sq_closed = true
+	}
+	assert sq_closed
+
+	mut mq := new_mpsc[int](MpscConfig{
+		capacity: cap
+	})!
+	defer {
+		mq.close()
+		mq.destroy()
+	}
+	stdatomic.store_u64(&mq.state.enqueue_pos, last_safe)
+	stdatomic.store_u64(&mq.state.dequeue_pos, last_safe)
+	for i in 0 .. cap {
+		pos_i := last_safe + u64(i)
+		idx_i := int(pos_i % u64(cap))
+		stdatomic.store_u64(unsafe { &mq.state.slots[idx_i].seq }, pos_i * 2)
+	}
+	assert_mpsc_try_push(mut mq, 77, true)!
+	v_m, ok_m := mq.try_pop()!
+	assert ok_m && v_m == 77
+	assert stdatomic.load_u64(unsafe { &mq.state.slots[released_idx].seq }) == queue_pos_mask * 2
+
+	m_enq_before := stdatomic.load_u64(&mq.state.enqueue_pos)
+	m_deq_before := stdatomic.load_u64(&mq.state.dequeue_pos)
+	for _ in 0 .. 2 {
+		mut mpsc_ovf := false
+		if _ := mq.try_push(78) {
+		} else {
+			assert errors.code_of(err) == err_overflow
+			errors.destroy_error(err)
+			mpsc_ovf = true
+		}
+		assert mpsc_ovf
+		assert stdatomic.load_u64(&mq.state.enqueue_pos) == m_enq_before
+		assert stdatomic.load_u64(&mq.state.dequeue_pos) == m_deq_before
+		for i in 0 .. cap {
+			assert stdatomic.load_u64(unsafe { &mq.state.slots[i].seq }) == seqs_before[i]
+		}
+	}
+	mq.close()
+	mut mq_closed := false
+	if _, _ := mq.try_pop() {
+	} else {
+		assert errors.code_of(err) == err_closed
+		errors.destroy_error(err)
+		mq_closed = true
+	}
+	assert mq_closed
+}
+
+fn test_spsc_and_mpsc_sequence_wraparound_boundary() ! {
+	verify_spsc_mpsc_sequence_boundary_for_cap(1)!
+	verify_spsc_mpsc_sequence_boundary_for_cap(3)!
+	verify_spsc_mpsc_sequence_boundary_for_cap(4)!
+}
