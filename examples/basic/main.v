@@ -98,7 +98,7 @@ fn run_tour() ! {
 	hm.insert(1, 99)!
 	assert hm.get(1) or { -1 } == 99
 
-	// 6. Ordered Heap
+	// 6. Ordered Heap & Adaptive Radix Tree
 	mut hp := tree.new_heap[int](tree.HeapConfig{
 		initial_cap: 4
 		max_cap:     16
@@ -110,7 +110,18 @@ fn run_tour() ! {
 	hp.push(10)!
 	assert hp.pop() or { -1 } == 10
 
-	// 7. Monotonic-clock bounded Cache
+	mut art := tree.new_art[int](tree.ArtConfig{
+		max_entries:   16
+		max_nodes:     16
+		max_key_bytes: 32
+	})!
+	defer {
+		art.destroy()
+	}
+	art.insert('/api/v1', 100)!
+	assert art.get('/api/v1') or { -1 } == 100
+
+	// 7. Monotonic-clock bounded Cache (LRU + S3-FIFO)
 	mut c := cache.new_cache[u64, int](cache.CacheConfig{
 		max_entries: 4
 		max_weight:  64
@@ -123,6 +134,22 @@ fn run_tour() ! {
 	}
 	cache_put(mut c, 1, 123)!
 	assert c.get(1) or { -1 } == 123
+
+	mut s3 := cache.new_cache[u64, int](cache.CacheConfig{
+		max_entries:       4
+		max_weight:        64
+		admission:         .s3fifo
+		small_max_entries: 1
+		small_max_weight:  16
+		ghost_max_entries: 4
+		seed:              seed
+		clock:             bctx.system_monotonic_source()
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		s3.destroy()
+	}
+	cache_put(mut s3, 1, 456)!
+	assert s3.get(1) or { -1 } == 456
 
 	// 8. UTF-8 TextIndex
 	mut ti := text.new_text_index('hi\na€b\n')!

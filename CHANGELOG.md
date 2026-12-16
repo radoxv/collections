@@ -4,6 +4,11 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.3.0
+
+- `collections.cache`: add explicit opt-in `.s3fifo` policy to `AdmissionMode` and `Cache[K, V]` (`small_max_entries`, `small_max_weight`, `ghost_max_entries` in `CacheConfig`) implementing three-queue Small/Main/Ghost FIFO eviction with 2-bit saturating hit frequency counters, variable weights, monotonic TTL expiration, thread safety, and idempotent `destroy()`; add O(1) `expiry_count`/`min_expiry_ns` fast-path tracking across all `Cache` admission modes to avoid full-list TTL scans when no entries are due.
+- `collections.tree`: add pure portable V Adaptive Radix Tree `Art[V]` (`ArtConfig`, `ArtScanEntry[V]`, `new_art`, `insert`, `set`, `get`, `contains`, `remove`, `longest_prefix`, `prefix_count`, `prefix_key_bytes`, `prefix_scan_into`, `node_count`, `byte_len`) with `Node4`/`Node16`/`Node48`/`Node256` adaptive nodes, pessimistic path compression, 8-byte inline key/prefix storage, hysteresis shrinking (`37`/`12`/`3`), binary `0x00`/empty key support, iterative removal/scan/teardown, and explicit `max_entries`/`max_nodes`/`max_key_bytes` limits.
+
 ## 0.2.0
 
 - `collections.bitset` & `collections.search`: add adaptive exponential+binary galloping intersection to Roaring `Bitmap.intersection` (array-by-array and skewed container-key matching) and zero-allocation `SortedView[T].intersect_into` (`err_buffer_too_small = 21107`), plus `SelectIndex.total_zeros()` and `SelectIndex.select_zero(k)`.

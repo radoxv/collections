@@ -581,3 +581,523 @@ fn test_tiny_lfu_rejection_preserves_expired_sibling() ! {
 	c.destroy()
 	unsafe { free(clk) }
 }
+
+fn expect_new_cache_err(cfg CacheConfig, want_code int) {
+	mut got_err := false
+	if mut c := new_cache[u64, int](cfg, hash.hash_u64_key, hash.eq_u64) {
+		c.destroy()
+	} else {
+		assert errors.code_of(err) == want_code
+		errors.destroy_error(err)
+		got_err = true
+	}
+	assert got_err
+}
+
+fn test_s3fifo_invalid_configs() {
+	seed := hash.HashSeed{
+		k0: 0x101
+		k1: 0x202
+	}
+	clk := bctx.system_monotonic_source()
+	// small_max_entries == 0
+	expect_new_cache_err(CacheConfig{
+		max_entries:       8
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 0
+		small_max_weight:  4
+		ghost_max_entries: 8
+		seed:              seed
+		clock:             clk
+	}, err_invalid_config)
+	// small_max_entries > max_entries
+	expect_new_cache_err(CacheConfig{
+		max_entries:       8
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 9
+		small_max_weight:  4
+		ghost_max_entries: 8
+		seed:              seed
+		clock:             clk
+	}, err_invalid_config)
+	// small_max_weight == 0
+	expect_new_cache_err(CacheConfig{
+		max_entries:       8
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 2
+		small_max_weight:  0
+		ghost_max_entries: 8
+		seed:              seed
+		clock:             clk
+	}, err_invalid_config)
+	// small_max_weight > max_weight
+	expect_new_cache_err(CacheConfig{
+		max_entries:       8
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 2
+		small_max_weight:  33
+		ghost_max_entries: 8
+		seed:              seed
+		clock:             clk
+	}, err_invalid_config)
+	// ghost_max_entries == 0
+	expect_new_cache_err(CacheConfig{
+		max_entries:       8
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 2
+		small_max_weight:  4
+		ghost_max_entries: 0
+		seed:              seed
+		clock:             clk
+	}, err_invalid_config)
+	// Table-sizing overflow on all pointer widths.
+	expect_new_cache_err(CacheConfig{
+		max_entries:       8
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 2
+		small_max_weight:  4
+		ghost_max_entries: max_int
+		seed:              seed
+		clock:             clk
+	}, err_overflow)
+	// Explicit i32 ghost-slot range check on 64-bit targets.
+	$if x64 {
+		expect_new_cache_err(CacheConfig{
+			max_entries:       8
+			max_weight:        32
+			admission:         .s3fifo
+			small_max_entries: 2
+			small_max_weight:  4
+			ghost_max_entries: int(max_i32) + 1
+			seed:              seed
+			clock:             clk
+		}, err_overflow)
+	}
+}
+
+fn test_s3fifo_ghost_hash_zero_vs_one_and_collisions() ! {
+	mut g := new_s3fifo_ghost(4)!
+	defer {
+		g.destroy()
+	}
+	g.init_ptrs()!
+
+	// Hash 0 and hash 1 must never alias.
+	g.push(0)
+	assert !g.consume(1)
+	assert g.consume(0)
+	assert !g.consume(0)
+
+	g.push(1)
+	assert !g.consume(0)
+	assert g.consume(1)
+
+	// Duplicate push must not consume extra ring slots or duplicate bucket entries.
+	g.push(0x10)
+	g.push(0x10)
+	assert g.count == 1
+	assert g.consume(0x10)
+	assert g.count == 0
+	assert !g.consume(0x10)
+
+	// Wrapped collision cluster (all hash to same bucket mod 8) + backward-shift delete + consume hole.
+	g.push(u64(7))
+	g.push(u64(15))
+	g.push(u64(23))
+	g.push(u64(31))
+	assert g.count == 4
+	// Consume middle of collision cluster (creates hole in ring + backward-shifts buckets).
+	assert g.consume(u64(15))
+	assert g.count == 3
+	assert g.find_bucket(u64(23)) >= 0
+	assert g.find_bucket(u64(31)) >= 0
+	// Pushing 39 overwrites ring slot 0 (which holds 7) and preserves 23, 31.
+	g.push(u64(39))
+	assert !g.consume(u64(7))
+	assert g.consume(u64(23))
+	assert g.consume(u64(31))
+	assert g.consume(u64(39))
+	assert g.count == 0
+}
+
+fn test_s3fifo_ghost_admission_before_eviction_regression() ! {
+	// Exact 6-insertion counterexample: max_entries=2, small_max_entries=1, ghost_max_entries=1.
+	// Insert A, B, C (evicts A -> Ghost=[A]), then re-insert A (must consume Ghost=[A] BEFORE
+	// evicting B into Ghost, so A enters Main and survives subsequent cold inserts D and E!).
+	seed := hash.HashSeed{
+		k0: 0x10
+		k1: 0x20
+	}
+	mut c := new_cache[u64, int](CacheConfig{
+		max_entries:       2
+		max_weight:        2
+		admission:         .s3fifo
+		small_max_entries: 1
+		small_max_weight:  1
+		ghost_max_entries: 1
+		seed:              seed
+		clock:             bctx.system_monotonic_source()
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		c.destroy()
+	}
+
+	assert_cache_set(mut c, 1, 10, 1, no_expiry(), true)! // A -> S=[A]
+	assert_cache_set(mut c, 2, 20, 1, no_expiry(), true)! // B -> S=[B, A]
+	assert_cache_set(mut c, 3, 30, 1, no_expiry(), true)! // C -> evicts A to Ghost=[A]; S=[C, B]
+	assert c.peek(1) == none
+
+	st_before := c.stats()
+	assert_cache_set(mut c, 1, 11, 1, no_expiry(), true)! // A hits Ghost BEFORE B evicts -> M=[A], S=[C], Ghost=[B]
+	st_after := c.stats()
+	assert st_after.inserts == st_before.inserts + 1
+	assert st_after.updates == st_before.updates
+
+	// Insert cold D and E: Small evicts C then D, while A stays safe in Main!
+	assert_cache_set(mut c, 4, 40, 1, no_expiry(), true)! // D -> evicts C from S
+	assert_cache_set(mut c, 5, 50, 1, no_expiry(), true)! // E -> evicts D from S
+	assert c.peek(1) or { -1 } == 11
+	assert c.peek(4) == none
+	assert c.peek(5) or { -1 } == 50
+}
+
+fn test_s3fifo_scan_resistance_ghost_and_peek_isolation() ! {
+	seed := hash.HashSeed{
+		k0: 0xaa
+		k1: 0xbb
+	}
+	mut c := new_cache[u64, int](CacheConfig{
+		max_entries:       4
+		max_weight:        16
+		admission:         .s3fifo
+		small_max_entries: 1
+		small_max_weight:  4
+		ghost_max_entries: 4
+		seed:              seed
+		clock:             bctx.system_monotonic_source()
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		c.destroy()
+	}
+
+	// Fill cache: keys 1..4 enter Small (cold start without premature eviction).
+	assert_cache_set(mut c, 1, 10, 1, no_expiry(), true)!
+	assert_cache_set(mut c, 2, 20, 1, no_expiry(), true)!
+	assert_cache_set(mut c, 3, 30, 1, no_expiry(), true)!
+	assert_cache_set(mut c, 4, 40, 1, no_expiry(), true)!
+
+	// Hit key 1 via get() -> freq = 1 (will promote from Small to Main).
+	// Inspect key 2 ONLY via peek() -> freq stays 0 AND stats stay untouched.
+	assert c.get(1) or { -1 } == 10
+	st_pre_peek := c.stats()
+	assert c.peek(2) or { -1 } == 20
+	st_post_peek := c.stats()
+	assert st_post_peek.hits == st_pre_peek.hits && st_post_peek.misses == st_pre_peek.misses
+	assert c.get(3) or { -1 } == 30
+
+	// Insert key 5 -> Small tail is key 1 (freq=1 -> promotes to Main with freq=0),
+	// next Small tail is key 2 (freq=0 -> evicted to Ghost!).
+	assert_cache_set(mut c, 5, 50, 1, no_expiry(), true)!
+	assert c.peek(1) or { -1 } == 10
+	assert c.peek(2) == none
+
+	// Flood with one-hit-wonder scan keys 100..115; keep hitting key 1 so it stays hot in Main.
+	// After 100..115: M=[1, 3], S=[115, 114], Ghost=[110, 111, 112, 113].
+	for sk := u64(100); sk < 116; sk++ {
+		_ = c.get(1)
+		assert_cache_set(mut c, sk, int(sk), 1, no_expiry(), true)!
+	}
+	assert c.peek(1) or { -1 } == 10
+
+	// Key 113 is genuinely evicted and resident in Ghost (NOT resident in cache!).
+	assert c.peek(113) == none
+	st_pre_ghost := c.stats()
+	assert_cache_set(mut c, 113, 1130, 1, no_expiry(), true)!
+	st_post_ghost := c.stats()
+	assert st_post_ghost.inserts == st_pre_ghost.inserts + 1
+	assert st_post_ghost.updates == st_pre_ghost.updates
+
+	// Insert cold scan keys 200, 201, 202: non-ghost cold key 200 is evicted from Small,
+	// whereas ghost-promoted key 113 remains resident in Main!
+	assert_cache_set(mut c, 200, 2000, 1, no_expiry(), true)!
+	assert_cache_set(mut c, 201, 2010, 1, no_expiry(), true)!
+	assert_cache_set(mut c, 202, 2020, 1, no_expiry(), true)!
+	assert c.peek(200) == none
+	assert c.peek(113) or { -1 } == 1130
+
+	st := c.stats()
+	assert st.current_entries == 4
+	assert st.inserts == st.admitted
+	assert st.inserts == st.evictions + st.expirations + u64(st.current_entries)
+
+	// Clear resets both queues and ghost; idempotent destroy.
+	c.clear()
+	assert c.len() == 0
+	assert c.weight() == 0
+	c.destroy()
+	c.destroy()
+}
+
+fn test_s3fifo_single_entry_weights_updates_and_ttl() ! {
+	seed := hash.HashSeed{
+		k0: 0x33
+		k1: 0x44
+	}
+	// Edge case: max_entries == 1, small_max_entries == 1, max_weight == max_u64.
+	mut c1 := new_cache[u64, int](CacheConfig{
+		max_entries:       1
+		max_weight:        max_u64
+		admission:         .s3fifo
+		small_max_entries: 1
+		small_max_weight:  max_u64
+		ghost_max_entries: 1
+		seed:              seed
+		clock:             bctx.system_monotonic_source()
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		c1.destroy()
+	}
+	assert_cache_set(mut c1, 1, 10, max_u64, no_expiry(), true)!
+	assert c1.get(1) or { -1 } == 10
+	// Key 1 has freq=1 in Small -> promotes to Main then evicts from Main cleanly.
+	assert_cache_set(mut c1, 2, 20, 1, no_expiry(), true)!
+	assert c1.len() == 1
+	assert c1.weight() == 1
+	assert c1.peek(1) == none
+	assert c1.peek(2) or { -1 } == 20
+
+	// Weighted + monotonic TTL + updates + regression safety.
+	mut clk := &ManualClock{
+		now: 1000
+	}
+	defer {
+		unsafe { free(clk) }
+	}
+	clk_ref := bctx.new_monotonic_source(manual_clock_now, voidptr(clk), 1)!
+	mut c := new_cache[u64, int](CacheConfig{
+		max_entries:       4
+		max_weight:        10
+		admission:         .s3fifo
+		small_max_entries: 2
+		small_max_weight:  4
+		ghost_max_entries: 4
+		seed:              seed
+		clock:             clk_ref
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		c.destroy()
+	}
+
+	// Heavy entry (weight 6 > small_max_weight 4) routes directly to Main.
+	assert_cache_set(mut c, 1, 100, 6, no_expiry(), true)!
+	assert_cache_set(mut c, 2, 200, 2, ttl_expiry(500)!, true)!
+	assert_cache_set(mut c, 3, 300, 2, ttl_expiry(500)!, true)!
+	assert c.len() == 3 && c.weight() == 10
+
+	// Updating key 1 to weight 7 must evict another entry (not itself) and keep weight <= 10.
+	assert_cache_set(mut c, 1, 101, 7, no_expiry(), true)!
+	assert c.peek(1) or { -1 } == 101
+	assert c.weight() <= 10
+
+	// Advance past TTL and verify lazy + sweep expiration and clock regression rejection.
+	clk.now = 1500
+	expired := c.expire(1500)!
+	assert expired >= 1
+	assert c.peek(1) or { -1 } == 101
+	assert c.len() == 1 && c.weight() == 7
+
+	mut reg := false
+	if _ := c.expire(1499) {
+	} else {
+		assert errors.code_of(err) == err_clock_regression
+		errors.destroy_error(err)
+		reg = true
+	}
+	assert reg
+	assert c.len() == 1
+
+	expect_cache_set_err(mut c, 9, 90, 0, no_expiry(), err_invalid_weight)
+	expect_cache_set_err(mut c, 9, 90, 11, no_expiry(), err_invalid_weight)
+	expect_cache_set_err(mut c, 9, 90, 1, ExpirySpec{}, err_invalid_expiry)
+	assert c.len() == 1 && c.weight() == 7
+
+	assert c.remove(1) or { -1 } == 101
+	assert c.len() == 0 && c.weight() == 0
+}
+
+struct S3ConcurrentArg {
+mut:
+	cache     Cache[u64, int]
+	tid       int
+	use_ttl   bool
+	writes_ok u64
+	rejected  u64
+	err_count u64
+}
+
+fn s3_concurrent_worker(mut arg S3ConcurrentArg) {
+	for i in 0 .. 250 {
+		k := u64((arg.tid * 37 + i * 7) % 32)
+		w := u64((i % 3) + 1)
+		exp := if arg.use_ttl && (i % 3 == 0) {
+			ttl_expiry(u64(50_000 + (i % 5) * 10_000)) or {
+				errors.destroy_error(err)
+				arg.err_count++
+				no_expiry()
+			}
+		} else {
+			no_expiry()
+		}
+		if admitted := arg.cache.set(k, arg.tid * 1000 + i, w, exp) {
+			if admitted {
+				arg.writes_ok++
+			} else {
+				arg.rejected++
+			}
+		} else {
+			arg.err_count++
+			errors.destroy_error(err)
+		}
+		_ = arg.cache.get(k)
+		_ = arg.cache.peek(k)
+		if i % 25 == 0 {
+			_ = arg.cache.expire_now()
+		}
+		if arg.use_ttl && i % 40 == 1 {
+			_ = arg.cache.remove(k)
+		}
+	}
+	arg.cache.destroy()
+}
+
+fn test_s3fifo_concurrent_tsan() ! {
+	seed := hash.HashSeed{
+		k0: 0x55
+		k1: 0x66
+	}
+	// Run 1: no-remove workload verifies exact conservation and zero silent write errors.
+	mut c := new_cache[u64, int](CacheConfig{
+		max_entries:       16
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 4
+		small_max_weight:  8
+		ghost_max_entries: 16
+		seed:              seed
+		clock:             bctx.system_monotonic_source()
+	}, hash.hash_u64_key, hash.eq_u64)!
+
+	mut w0 := &S3ConcurrentArg{
+		cache: c.clone_handle()!
+		tid:   0
+	}
+	mut w1 := &S3ConcurrentArg{
+		cache: c.clone_handle()!
+		tid:   1
+	}
+	mut w2 := &S3ConcurrentArg{
+		cache: c.clone_handle()!
+		tid:   2
+	}
+	mut w3 := &S3ConcurrentArg{
+		cache: c.clone_handle()!
+		tid:   3
+	}
+	t0 := spawn s3_concurrent_worker(mut w0)
+	t1 := spawn s3_concurrent_worker(mut w1)
+	t2 := spawn s3_concurrent_worker(mut w2)
+	t3 := spawn s3_concurrent_worker(mut w3)
+	t0.wait()
+	t1.wait()
+	t2.wait()
+	t3.wait()
+
+	total_errs := w0.err_count + w1.err_count + w2.err_count + w3.err_count
+	total_rej := w0.rejected + w1.rejected + w2.rejected + w3.rejected
+	total_ok := w0.writes_ok + w1.writes_ok + w2.writes_ok + w3.writes_ok
+	assert total_errs == 0
+	assert total_rej == 0
+	assert total_ok == 1000
+
+	st := c.stats()
+	assert st.current_entries <= 16
+	assert st.current_weight <= 32
+	assert st.inserts + st.updates == total_ok
+	assert st.inserts == st.admitted
+	assert st.inserts == st.evictions + st.expirations + u64(st.current_entries)
+
+	unsafe {
+		free(w0)
+		free(w1)
+		free(w2)
+		free(w3)
+	}
+	c.destroy()
+	c.destroy()
+
+	// Run 2: mixed-TTL + remove + expire_now concurrent workload under TSan.
+	mut ct := new_cache[u64, int](CacheConfig{
+		max_entries:       16
+		max_weight:        32
+		admission:         .s3fifo
+		small_max_entries: 4
+		small_max_weight:  8
+		ghost_max_entries: 16
+		seed:              seed
+		clock:             bctx.system_monotonic_source()
+	}, hash.hash_u64_key, hash.eq_u64)!
+	mut m0 := &S3ConcurrentArg{
+		cache:   ct.clone_handle()!
+		tid:     0
+		use_ttl: true
+	}
+	mut m1 := &S3ConcurrentArg{
+		cache:   ct.clone_handle()!
+		tid:     1
+		use_ttl: true
+	}
+	mut m2 := &S3ConcurrentArg{
+		cache:   ct.clone_handle()!
+		tid:     2
+		use_ttl: true
+	}
+	mut m3 := &S3ConcurrentArg{
+		cache:   ct.clone_handle()!
+		tid:     3
+		use_ttl: true
+	}
+	mt0 := spawn s3_concurrent_worker(mut m0)
+	mt1 := spawn s3_concurrent_worker(mut m1)
+	mt2 := spawn s3_concurrent_worker(mut m2)
+	mt3 := spawn s3_concurrent_worker(mut m3)
+	mt0.wait()
+	mt1.wait()
+	mt2.wait()
+	mt3.wait()
+
+	assert m0.err_count + m1.err_count + m2.err_count + m3.err_count == 0
+	assert m0.rejected + m1.rejected + m2.rejected + m3.rejected == 0
+	m_ok := m0.writes_ok + m1.writes_ok + m2.writes_ok + m3.writes_ok
+	assert m_ok == 1000
+	st2 := ct.stats()
+	assert st2.current_entries <= 16
+	assert st2.current_weight <= 32
+	assert st2.inserts + st2.updates == m_ok
+	assert st2.inserts == st2.admitted
+	ct.clear()
+	assert ct.len() == 0 && ct.weight() == 0
+
+	unsafe {
+		free(m0)
+		free(m1)
+		free(m2)
+		free(m3)
+	}
+	ct.destroy()
+}

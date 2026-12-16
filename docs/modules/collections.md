@@ -23,7 +23,7 @@ External runtime dependencies: `memory`, `base.errors`, `base.resources`.
 ## Public Types & API
 
 ### Shared Total-Order Comparators & Stable LSD Radix Sort
-- `pub const version = '0.2.0'` (matches `v.mod`)
+- `pub const version = '0.3.0'` (matches `v.mod`)
 - `pub const small_vec_inline_cap = 8`
 - `pub const radix_sort_insertion_cutoff = 96`
 - `pub type CompareFn[T] = fn (T, T) int` — returns `< 0` if `a < b`, `0` if `a == b`, `> 0` if `a > b`. Must define a strict weak / total order.

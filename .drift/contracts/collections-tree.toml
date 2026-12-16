@@ -1,6 +1,6 @@
 drift = "0.3"
 id = "collections-tree"
-intent = "Verify BTree split/merge half-open ranges, range_into buffer discipline, owning BTreeRangeIter invalidation, RadixTree longest prefix and zero-alloc RadixCursor edge navigation/pruning/invalidation, IntervalTree duplicate-endpoint overlap/remove, Heap priority, and zero-value rejection in collections.tree."
+intent = "Verify BTree split/merge half-open ranges, range_into buffer discipline, owning BTreeRangeIter invalidation, RadixTree longest prefix and zero-alloc RadixCursor edge navigation/pruning/invalidation, Adaptive Radix Tree growth/hysteresis shrink/prefix scan/bounds, IntervalTree duplicate-endpoint overlap/remove, Heap priority, and zero-value rejection in collections.tree."
 
 [use]
 profile = "collections-api@1"
@@ -153,6 +153,66 @@ then.ok = false
 then.error_code = "20507"
 then.category = "conflict"
 then.int_output = 100
+
+[cases.art-adaptive-node-growth-and-hysteresis-shrink]
+at = ["unit"]
+writes = []
+when.operation = "art_grow_shrink"
+when.int_input = 60
+when.int_arg = 57
+then.ok = true
+then.error_code = ""
+then.int_output = 60
+then.int_secondary = 3
+then.int_tertiary = 0
+then.bool_output = true
+
+[cases.art-path-compression-empty-binary-and-longest-prefix]
+at = ["unit"]
+writes = []
+when.operation = "art_binary_prefix"
+when.text_arg = "/api/v1/users/42"
+then.ok = true
+then.error_code = ""
+then.int_output = 13
+then.int_secondary = 200
+then.int_tertiary = 7
+then.bool_output = true
+
+[cases.art-prefix-scan-into-lex-order-and-buffer-atomic]
+at = ["unit"]
+writes = []
+when.operation = "art_prefix_scan_atomic"
+when.text_arg = "/a"
+when.int_arg = 2
+then.ok = false
+then.error_code = "20510"
+then.category = "invalid_input"
+then.int_output = 3
+then.items = [10, 20, 30]
+then.bool_output = true
+
+[cases.art-duplicate-and-max-nodes-limit-atomic]
+at = ["unit"]
+writes = []
+when.operation = "art_limits_atomic"
+when.int_limit = 1
+then.ok = false
+then.error_code = "20503"
+then.category = "limit_exceeded"
+then.int_output = 2
+then.int_secondary = 1
+then.bool_output = true
+
+[cases.art-invalid-config-and-zero-value-rejected]
+at = ["unit"]
+writes = []
+when.operation = "art_invalid_config"
+when.int_limit = 0
+then.ok = false
+then.error_code = "20501"
+then.category = "invalid_input"
+then.bool_output = true
 
 [approval]
 behavior_ref = "dr2b:78b55fb8f12f"
