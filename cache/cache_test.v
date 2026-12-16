@@ -1101,3 +1101,75 @@ fn test_s3fifo_concurrent_tsan() ! {
 	}
 	ct.destroy()
 }
+
+fn verify_update_weight_sweeps_expired_mode(mode AdmissionMode) ! {
+	seed := hash.HashSeed{
+		k0: 0x771
+		k1: 0x882
+	}
+	mut clk := &ManualClock{
+		now: 1000
+	}
+	defer {
+		unsafe { free(clk) }
+	}
+	clk_ref := bctx.new_monotonic_source(manual_clock_now, voidptr(clk), 1)!
+	mut c := new_cache[u64, int](CacheConfig{
+		max_entries:     4
+		max_weight:      10
+		admission:       mode
+		sketch_width:    32
+		reset_threshold: 128
+		seed:            seed
+		clock:           clk_ref
+	}, hash.hash_u64_key, hash.eq_u64)!
+	defer {
+		c.destroy()
+	}
+
+	// Order from MRU -> LRU: k2 (live, w=2, ttl=500) -> k1 (ttl=10, w=4) -> k3 (live, w=4, ttl=1000).
+	assert_cache_set(mut c, 3, 30, 4, ttl_expiry(1000)!, true)!
+	assert_cache_set(mut c, 1, 10, 4, ttl_expiry(10)!, true)!
+	assert_cache_set(mut c, 2, 20, 2, ttl_expiry(500)!, true)!
+
+	// Advance clock past k1's expiry (1010) while k2 (1500) and k3 (2000) remain live.
+	clk.now = 1020
+
+	// Updating k2 from weight 2 to weight 6 (TTL-to-TTL replacement) needs 4 weight reclaimed:
+	// sweeping expired k1 frees 4 weight (live total = 6 + 4 = 10), so live k3 MUST survive
+	// with 0 evictions and 1 expiration, and k3's later deadline (2000) remains tracked!
+	assert_cache_set(mut c, 2, 21, 6, ttl_expiry(200)!, true)!
+	st := c.stats()
+	assert c.peek(3) or { -1 } == 30
+	assert c.peek(2) or { -1 } == 21
+	assert c.peek(1) == none
+	assert c.len() == 2
+	assert c.weight() == 10
+	assert st.evictions == 0
+	assert st.expirations == 1
+
+	// Partial sweep insufficient to avoid eviction + update with weight == max_weight:
+	// Expire k2 at t=1250, keep k3 (expires 2000), add k4 (no expiry, w=2) and k5 (ttl=10, w=2).
+	clk.now = 1250
+	assert c.expire(1250)! == 1
+	assert c.len() == 1 && c.peek(3) or { -1 } == 30
+	assert_cache_set(mut c, 4, 40, 2, no_expiry(), true)!
+	assert_cache_set(mut c, 5, 50, 2, ttl_expiry(10)!, true)!
+	clk.now = 1270 // k5 expired (w=2), k3 live (w=4), k4 live (w=2)
+
+	// Update k4 from weight 2 to weight 10 (== max_weight): sweeps expired k5 AND evicts live k3!
+	assert_cache_set(mut c, 4, 41, 10, no_expiry(), true)!
+	st2 := c.stats()
+	assert c.len() == 1
+	assert c.weight() == 10
+	assert c.peek(4) or { -1 } == 41
+	assert c.peek(3) == none
+	assert c.peek(5) == none
+	assert st2.evictions == 1
+	assert st2.expirations == 3
+}
+
+fn test_cache_update_weight_increase_sweeps_expired_before_eviction() ! {
+	verify_update_weight_sweeps_expired_mode(.always_admit)!
+	verify_update_weight_sweeps_expired_mode(.tiny_lfu)!
+}

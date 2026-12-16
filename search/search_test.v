@@ -554,3 +554,31 @@ fn test_elias_fano_edges_and_errors() ! {
 	ef_ext.destroy()
 	assert ef_ext.len() == 0
 }
+
+fn test_implicit_btree_large_block_len_no_overflow() ! {
+	mut items := [10, 20, 30]
+	defer {
+		unsafe { items.free() }
+	}
+	block_lens := [max_int / 2 + 1, max_int]
+	defer {
+		unsafe { block_lens.free() }
+	}
+	for bl in block_lens {
+		mut t := new_implicit_btree[int](items, bl, collections.compare_int)!
+		assert t.len() == 3
+		assert t.block_len() == bl
+		assert t.lower_bound(5) == 0
+		assert t.lower_bound(10) == 0
+		assert t.lower_bound(15) == 1
+		assert t.lower_bound(20) == 1
+		assert t.lower_bound(25) == 2
+		assert t.lower_bound(30) == 2
+		assert t.lower_bound(35) == 3
+		assert t.find(10) or { -1 } == 0
+		assert t.find(20) or { -1 } == 1
+		assert t.find(30) or { -1 } == 2
+		assert t.find(99) == none
+		t.destroy()
+	}
+}

@@ -352,8 +352,42 @@ fn validate_config[K](cfg HashMapConfig, hash_fn HasherFn[K], eq_fn EqFn[K]) ! {
 	}
 }
 
+fn mul_div_u64(a u64, b u64, d u64) u64 {
+	if b == 0 || a <= max_u64 / b {
+		return (a * b) / d
+	}
+	mut q := u64(0)
+	mut r := u64(0)
+	mut add_q := b / d
+	mut add_r := b % d
+	mut x := a
+	for x > 0 {
+		if (x & 1) != 0 {
+			q += add_q
+			if r >= d - add_r {
+				q++
+				r -= d - add_r
+			} else {
+				r += add_r
+			}
+		}
+		x >>= 1
+		if x == 0 {
+			break
+		}
+		add_q <<= 1
+		if add_r >= d - add_r {
+			add_q++
+			add_r -= d - add_r
+		} else {
+			add_r += add_r
+		}
+	}
+	return q
+}
+
 fn max_live_for(cap_val int, num int, den int) int {
-	val := int((u64(cap_val) * u64(num)) / u64(den))
+	val := int(mul_div_u64(u64(cap_val), u64(num), u64(den)))
 	if val < 1 {
 		return 1
 	}

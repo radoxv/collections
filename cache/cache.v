@@ -1662,12 +1662,17 @@ pub fn (mut c Cache[K, V]) set(key K, value V, weight u64, expiry ExpirySpec) !b
 				if st.expiry_count == 0 {
 					st.min_expiry_ns = 0
 				}
+				mn.has_expiry = false
+				mn.expiry_ns = 0
 			}
 			st.cur_weight -= mn.weight
-			for st.cur_weight > st.max_weight - weight && st.tail != -1 {
-				victim := st.tail
-				st.remove_node(victim)
-				st.evictions++
+			if st.cur_weight > st.max_weight - weight {
+				st.sweep_expired_locked(eff)
+				for st.cur_weight > st.max_weight - weight && st.tail != -1 {
+					victim := st.tail
+					st.remove_node(victim)
+					st.evictions++
+				}
 			}
 			mn.value = value
 			mn.weight = weight

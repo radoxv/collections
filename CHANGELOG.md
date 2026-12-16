@@ -4,6 +4,15 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- `collections.cache`: sweep expired entries before weight-driven LRU eviction when updating an existing live entry under `.always_admit` and `.tiny_lfu`, preventing expired items from displacing live entries or being counted as evictions.
+- `collections.hash`: compute load-factor entry ceilings in `max_live_for` without `u64` multiplication overflow when `max_load_num` approaches `max_int`.
+- `collections.search`: prevent signed `i64` overflow and unbounded traversal in `ImplicitBTree` for large `block_len` values (up to `max_int`), and use checked `u64` byte-length accumulation in `new_prefix_index`.
+- `collections.spatial`: preserve bit-identical `(a + b) * 0.5` midpoints on ordinary finite coordinates while falling back to `a * 0.5 + b * 0.5` on overflow in `QuadTree` and `Bvh` so extreme same-sign finite coordinates never produce `±Inf` child bounds or centroids.
+- `collections.slots`: reject `capacity`/`universe` values exceeding the `u32` indexable range (`2^32`) with `err_overflow` before backing allocation on 64-bit targets.
+- `collections.queue`: tighten `SpscQueue` and `MpscQueue` sequence exhaustion guards to `queue_pos_mask - capacity` so `try_pop` slot sequence publication cannot wrap `u64`.
+- `collections.tree`: harden `Art.remove` defensive ancestor detachment against uncollapsed single-child internal nodes without leaving `nil` child slots in parent nodes, and avoid pointer arithmetic on zero-length prefixes.
+- Build: pass `-fno-lto` alongside `-ffp-contract=off` in `make bench` (`Makefile:42`) for monolithic C output.
+
 ## 0.3.0
 
 - `collections.cache`: add explicit opt-in `.s3fifo` policy to `AdmissionMode` and `Cache[K, V]` (`small_max_entries`, `small_max_weight`, `ghost_max_entries` in `CacheConfig`) implementing three-queue Small/Main/Ghost FIFO eviction with 2-bit saturating hit frequency counters, variable weights, monotonic TTL expiration, thread safety, and idempotent `destroy()`; add O(1) `expiry_count`/`min_expiry_ns` fast-path tracking across all `Cache` admission modes to avoid full-list TTL scans when no entries are due.

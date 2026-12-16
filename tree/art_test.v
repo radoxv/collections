@@ -539,3 +539,125 @@ fn test_art_deep_chain_iterative_remove_scan_destroy() ! {
 	a.clear()
 	assert a.len() == 0 && a.node_count() == 0 && a.byte_len() == 0
 }
+
+fn test_art_remove_uncollapsed_single_child_internal_preserves_grandparent() ! {
+	mut a := new_art[int](ArtConfig{
+		max_entries:   16
+		max_nodes:     16
+		max_key_bytes: 32
+	})!
+	defer {
+		a.destroy()
+	}
+	a.insert('ax', 1)!
+	a.insert('ay', 2)!
+	a.insert('bz', 3)!
+	assert a.len() == 3 && a.node_count() == 2
+
+	// Simulate an uncollapsed 1-child internal node under a 2-child grandparent
+	// (reachable defensively if a prior prefix-merge allocation failed).
+	p_ptr := art_find_child(a.root, `a`)
+	assert p_ptr != unsafe { nil } && art_node_kind(p_ptr) == art_kind_node4
+	mut p4 := unsafe { &ArtNode4(p_ptr) }
+	mut gp_hdr := art_node_hdr(a.root)
+	a.free_leaf(unsafe { &ArtLeaf[int](p4.children[1]) })
+	p4.children[1] = unsafe { nil }
+	p4.hdr.num_children = 1
+	p4.hdr.subtree_vals = 1
+	gp_hdr.subtree_vals = 2
+	a.count = 2
+
+	// Removing 'ax' empties P and must cleanly detach 'a' from grandparent,
+	// collapsing grandparent into surviving sibling 'bz' without corrupting keys/children.
+	assert a.remove('ax') or { -1 } == 1
+	assert a.len() == 1
+	assert a.node_count() == 0
+	assert a.get('bz') or { -1 } == 3
+
+	mut out := []ArtScanEntry[int]{len: 4}
+	mut kbuf := []u8{len: 16}
+	defer {
+		unsafe {
+			out.free()
+			kbuf.free()
+		}
+	}
+	assert a.prefix_scan_into('', mut out, mut kbuf)! == 1
+	assert out[0].value == 3
+
+	// Inserting back along the detached 'a' edge must work cleanly (no NULL dereference).
+	a.insert('aa', 99)!
+	assert a.len() == 2
+	assert a.get('aa') or { -1 } == 99
+	assert a.get('bz') or { -1 } == 3
+	a.clear()
+	assert a.len() == 0 && a.node_count() == 0 && a.byte_len() == 0
+
+	// Case 2: 2-level uncollapsed cascade empties all the way to a.root == nil.
+	a.insert('abx', 1)!
+	a.insert('aby', 2)!
+	a.insert('az', 3)!
+	mut ggp4 := unsafe { &ArtNode4(a.root) }
+	mut p2_ptr := art_find_child(a.root, `b`)
+	assert p2_ptr != unsafe { nil } && art_node_kind(p2_ptr) == art_kind_node4
+	mut p2 := unsafe { &ArtNode4(p2_ptr) }
+	a.free_leaf(unsafe { &ArtLeaf[int](ggp4.children[1]) })
+	ggp4.children[1] = unsafe { nil }
+	ggp4.hdr.num_children = 1
+	a.free_leaf(unsafe { &ArtLeaf[int](p2.children[1]) })
+	p2.children[1] = unsafe { nil }
+	p2.hdr.num_children = 1
+	p2.hdr.subtree_vals = 1
+	ggp4.hdr.subtree_vals = 1
+	a.count = 1
+	assert a.remove('abx') or { -1 } == 1
+	assert a.len() == 0 && a.node_count() == 0 && a.byte_len() == 0
+
+	// Case 3: found_term removal on an uncollapsed 0-child node under a 2-child grandparent.
+	a.insert('ab', 10)!
+	a.insert('abx', 20)!
+	a.insert('cz', 30)!
+	pt_ptr := art_find_child(a.root, `a`)
+	assert pt_ptr != unsafe { nil } && art_node_kind(pt_ptr) == art_kind_node4
+	mut pt4 := unsafe { &ArtNode4(pt_ptr) }
+	mut gp3_hdr := art_node_hdr(a.root)
+	a.free_leaf(unsafe { &ArtLeaf[int](pt4.children[0]) })
+	pt4.children[0] = unsafe { nil }
+	pt4.hdr.num_children = 0
+	pt4.hdr.subtree_vals = 1
+	gp3_hdr.subtree_vals = 2
+	a.count = 2
+	assert a.remove('ab') or { -1 } == 10
+	assert a.len() == 1 && a.node_count() == 0
+	assert a.get('cz') or { -1 } == 30
+	a.clear()
+	assert a.len() == 0 && a.node_count() == 0 && a.byte_len() == 0
+
+	// Case 4: Node16 grandparent with extended-prefix (>8 B) uncollapsed child and surviving siblings.
+	a.insert('0xxxxxxxxxxa', 1)!
+	a.insert('0xxxxxxxxxxb', 2)!
+	a.insert('1xxxxxxxxxxa', 11)!
+	a.insert('2xxxxxxxxxxa', 12)!
+	a.insert('3xxxxxxxxxxa', 13)!
+	a.insert('4xxxxxxxxxxa', 14)!
+	assert art_node_kind(a.root) == art_kind_node16
+	pext_ptr := art_find_child(a.root, `0`)
+	assert pext_ptr != unsafe { nil } && art_node_kind(pext_ptr) == art_kind_node4
+	mut pext := unsafe { &ArtNode4(pext_ptr) }
+	assert pext.hdr.prefix_len == 10 && pext.hdr.prefix_ext != unsafe { nil }
+	mut gp16_hdr := art_node_hdr(a.root)
+	a.free_leaf(unsafe { &ArtLeaf[int](pext.children[1]) })
+	pext.children[1] = unsafe { nil }
+	pext.hdr.num_children = 1
+	pext.hdr.subtree_vals = 1
+	gp16_hdr.subtree_vals = 5
+	a.count = 5
+	assert a.remove('0xxxxxxxxxxa') or { -1 } == 1
+	assert a.len() == 4 && a.node_count() == 1
+	assert a.get('1xxxxxxxxxxa') or { -1 } == 11
+	assert a.get('2xxxxxxxxxxa') or { -1 } == 12
+	assert a.get('3xxxxxxxxxxa') or { -1 } == 13
+	assert a.get('4xxxxxxxxxxa') or { -1 } == 14
+	a.clear()
+	assert a.len() == 0 && a.node_count() == 0 && a.byte_len() == 0
+}

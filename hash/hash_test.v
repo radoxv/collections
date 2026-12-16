@@ -407,3 +407,93 @@ fn test_sparse_load_multi_doubling_rehash() ! {
 	assert rh.get(1)? == 10
 	assert rh.get(2)? == 20
 }
+
+fn test_large_load_factor_ratio_no_u64_overflow() ! {
+	$if x64 {
+		seed := HashSeed{
+			k0: 0x3141592653589793
+			k1: 0x2718281828459045
+		}
+		// 16 * (1 << 60) == 2^64 wraps to 0 in naive u64 multiplication; exact floor is 15.
+		cfg := HashMapConfig{
+			initial_cap:  16
+			max_cap:      16
+			max_load_num: int(u64(1) << 60)
+			max_load_den: int((u64(1) << 60) + 1)
+			seed:         seed
+		}
+
+		mut hm := new_hash_map[u64, int](cfg, hash_u64_key, eq_u64)!
+		defer {
+			hm.destroy()
+		}
+		for i in 1 .. 16 {
+			hm.insert(u64(i), i * 10)!
+		}
+		assert hm.len() == 15
+		if _ := hm.insert(16, 160) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_full
+			errors.destroy_error(err)
+		}
+		assert hm.len() == 15
+		assert hm.cap() == 16
+		assert !hm.contains(16)
+		for i in 1 .. 16 {
+			assert hm.get(u64(i)) or { -1 } == i * 10
+		}
+
+		mut rh := new_robin_hood_map[u64, int](cfg, hash_u64_key, eq_u64)!
+		defer {
+			rh.destroy()
+		}
+		for i in 1 .. 16 {
+			rh.insert(u64(i), i * 10)!
+		}
+		assert rh.len() == 15
+		if _ := rh.insert(16, 160) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_full
+			errors.destroy_error(err)
+		}
+		assert rh.len() == 15
+		assert rh.cap() == 16
+		assert !rh.contains(16)
+		for i in 1 .. 16 {
+			assert rh.get(u64(i)) or { -1 } == i * 10
+		}
+
+		// Extreme near-1 ratio at max_int: floor(8 * (max_int - 1) / max_int) == 7.
+		cfg_max := HashMapConfig{
+			initial_cap:  8
+			max_cap:      8
+			max_load_num: max_int - 1
+			max_load_den: max_int
+			seed:         seed
+		}
+		mut hm2 := new_hash_map[u64, int](cfg_max, hash_u64_key, eq_u64)!
+		defer {
+			hm2.destroy()
+		}
+		for i in 1 .. 8 {
+			hm2.insert(u64(i), i)!
+		}
+		assert hm2.len() == 7
+		if _ := hm2.insert(8, 8) {
+			assert false
+		} else {
+			assert errors.code_of(err) == err_full
+			errors.destroy_error(err)
+		}
+		assert hm2.len() == 7
+		assert !hm2.contains(8)
+
+		// Direct helper boundary checks without allocating huge tables.
+		big_cap := int(u64(1) << 62)
+		assert max_live_for(big_cap, max_int - 1, max_int) == big_cap - 1
+		assert max_live_for(big_cap, 1, 2) == big_cap / 2
+		assert mul_div_u64(u64(1) << 62, u64(max_int), u64(max_int) - 1) == (u64(1) << 62)
+	}
+}

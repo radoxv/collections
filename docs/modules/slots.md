@@ -20,7 +20,7 @@ stores (`DenseStore[T]`). Runtime dependencies: `memory`, `base.errors`,
 | `err_out_of_bounds` | `20107` | `.invalid_input` | `SparseSet` ID outside `[0, universe)` or dense index outside `[0, len)` |
 | `err_duplicate_id` | `20108` | `.conflict` | `SparseSet.insert` called for an already-present ID |
 | `err_not_found` | `20109` | `.not_found` | `SparseSet.remove` called for an absent ID |
-| `err_overflow` | `20110` | `.invalid_input` | Allocation size overflow |
+| `err_overflow` | `20110` | `.invalid_input` | Allocation size overflow or capacity/universe exceeding `u32` indexable range (`2^32`) |
 
 ## Public Types & API
 

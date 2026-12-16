@@ -599,3 +599,42 @@ fn test_concurrent_store_id_uniqueness() ! {
 		}
 	}
 }
+
+fn test_u32_capacity_and_universe_overflow_rejected() {
+	$if x64 {
+		// 0-based u32 indices represent [0, max_u32] (2^32 slots/IDs); max_u32 + 2 overflows u32.
+		over_u32 := int(u64(max_u32) + 2)
+		if mut sm := new_slot_map[int](SlotMapConfig{
+			capacity:       over_u32
+			max_generation: 4
+			wrap_policy:    .retire_slot
+		}) {
+			sm.destroy()
+			assert false
+		} else {
+			assert errors.code_of(err) == err_overflow
+			errors.destroy_error(err)
+		}
+		if mut ds := new_dense_store[int](SlotMapConfig{
+			capacity:       over_u32
+			max_generation: 4
+			wrap_policy:    .retire_slot
+		}) {
+			ds.destroy()
+			assert false
+		} else {
+			assert errors.code_of(err) == err_overflow
+			errors.destroy_error(err)
+		}
+		if mut ss := new_sparse_set[int](SparseSetConfig{
+			universe: over_u32
+			capacity: 1
+		}) {
+			ss.destroy()
+			assert false
+		} else {
+			assert errors.code_of(err) == err_overflow
+			errors.destroy_error(err)
+		}
+	}
+}
