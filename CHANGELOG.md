@@ -2,8 +2,7 @@
 
 User-visible changes, newest release first.
 
-## [Unreleased]
-
+## 0.3.1
 - `collections.cache`: sweep expired entries before weight-driven LRU eviction when updating an existing live entry under `.always_admit` and `.tiny_lfu`, preventing expired items from displacing live entries or being counted as evictions.
 - `collections.hash`: compute load-factor entry ceilings in `max_live_for` without `u64` multiplication overflow when `max_load_num` approaches `max_int`.
 - `collections.search`: prevent signed `i64` overflow and unbounded traversal in `ImplicitBTree` for large `block_len` values (up to `max_int`), and use checked `u64` byte-length accumulation in `new_prefix_index`.
