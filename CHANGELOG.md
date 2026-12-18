@@ -2,6 +2,10 @@
 
 User-visible changes, newest release first.
 
+## [Unreleased]
+
+- **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
+
 ## 0.3.1
 - `collections.cache`: sweep expired entries before weight-driven LRU eviction when updating an existing live entry under `.always_admit` and `.tiny_lfu`, preventing expired items from displacing live entries or being counted as evictions.
 - `collections.hash`: compute load-factor entry ceilings in `max_live_for` without `u64` multiplication overflow when `max_load_num` approaches `max_int`.
