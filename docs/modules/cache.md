@@ -8,6 +8,15 @@ Weight-bounded LRU cache (`LruCache[K, V]`), TinyLFU admission estimator
 Runtime dependencies: `collections.hash`, `memory`, `base.errors`,
 `base.context`, `sync`, `sync.stdatomic`.
 
+## Element ownership
+
+`LruCache[K, V]` and `Cache[K, V]` own their backing storage but do not take
+ownership of keys or values. Eviction, expiration, overwrite, removal,
+`clear()`, and `destroy()` do not run element destructors. Under `-gc none`,
+store only plain values (POD) or non-owning views. The caller keeps any
+borrowed backing alive and immutable for as long as a live entry or a
+caller-held copy can use it, and is responsible for freeing it.
+
 ## Error Codes (`20600..20699`)
 
 | Constant | Code | `base.errors.Code` | Meaning |

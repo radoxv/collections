@@ -7,6 +7,15 @@ dense/sparse entity maps (`SparseSet[T]`), and generation-checked packed dense
 stores (`DenseStore[T]`). Runtime dependencies: `memory`, `base.errors`,
 `sync.stdatomic`.
 
+## Element ownership
+
+`SlotMap[T]`, `SparseSet[T]`, and `DenseStore[T]` own their backing storage
+but do not take ownership of resources referenced by `T`. Removal,
+overwrite, `clear()`, and `destroy()` do not run element destructors.
+Under `-gc none`, store only plain values (POD) or non-owning views. The
+caller is responsible for keeping borrowed backing alive for as long as
+a stored or returned value can use it and for freeing that backing.
+
 ## Error Codes (`20100..20199`)
 
 | Constant | Code | `base.errors.Code` | Meaning |
