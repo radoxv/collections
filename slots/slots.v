@@ -1,6 +1,10 @@
 // Module slots provides generational handles (`Handle`), ABA-protected slot maps
 // (`SlotMap[T]`), O(1) dense/sparse entity maps (`SparseSet[T]`), and
 // generation-checked packed dense stores (`DenseStore[T]`).
+// The stores own their backing storage, not the resources referenced by T.
+// Removal, replacement, clear, and destroy do not run element destructors.
+// Under -gc none, use plain values (POD) or externally owned views whose
+// backing outlives every stored or returned value that borrows it.
 // Runtime dependencies: `memory`, `base.errors`, `sync.stdatomic` only.
 module slots
 

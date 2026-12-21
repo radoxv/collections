@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- **`collections.cache` / `collections.slots`:** document non-owning element lifetimes and the supported `-gc none` value domain.
+
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
 
 ## 0.3.1

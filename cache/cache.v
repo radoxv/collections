@@ -1,6 +1,10 @@
 // Module cache provides weight-bounded single-owner LruCache[K, V],
 // TinyLfuPolicy frequency admission estimator, and thread-safe ref-counted
 // monotonic-clock TTL Cache[K, V] supporting LRU, TinyLFU, and S3-FIFO policies.
+// Both caches own their backing storage, not their keys or values. Eviction,
+// expiration, overwrite, clear, and destroy do not run element destructors.
+// Under -gc none, use plain values (POD) or externally owned views whose
+// backing outlives every cache entry and caller-held copy that borrows it.
 // Runtime dependencies: collections.hash, memory, base.errors, base.context, sync.
 module cache
 
