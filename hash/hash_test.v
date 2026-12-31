@@ -193,6 +193,64 @@ fn test_hash_map_tombstone_purge_rehash_and_limits() ! {
 	}
 }
 
+fn identity_hash_u64(_ HashBuilder, key u64) u64 {
+	return key
+}
+
+fn check_wrapped_hash_map_probe(capacity int) ! {
+	mut hm := new_hash_map[u64, int](HashMapConfig{
+		initial_cap:  capacity
+		max_cap:      capacity
+		max_load_num: 3
+		max_load_den: 4
+	}, identity_hash_u64, eq_u64)!
+	defer {
+		hm.destroy()
+	}
+	home_hash := (u64(0x2a) << 57) | u64(capacity - 2)
+	// All keys share a home and fingerprint. Offsets 3 and 6 wrap while
+	// unrelated empty slots intervene; offset 10 is beyond the SWAR window.
+	for i in 0 .. 5 {
+		hm.insert(home_hash | (u64(i) << 8), 10 + i)!
+	}
+	for i in 0 .. 5 {
+		assert hm.get(home_hash | (u64(i) << 8)) or { -1 } == 10 + i
+	}
+	key1 := home_hash | (u64(1) << 8)
+	key2 := home_hash | (u64(2) << 8)
+	key3 := home_hash | (u64(3) << 8)
+	key4 := home_hash | (u64(4) << 8)
+	assert hm.remove(key1) or { -1 } == 11
+	assert hm.remove(key3) or { -1 } == 13
+	assert hm.tombstone_count() == 2
+	assert hm.get(key1) == none
+	assert hm.get(key2) or { -1 } == 12
+	if _ := hm.insert(key4, 99) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_duplicate_key
+		errors.destroy_error(err)
+	}
+	assert hm.get(key4) or { -1 } == 14
+	assert hm.tombstone_count() == 2
+
+	hm.set(key2, 22)!
+	assert hm.get(key2) or { -1 } == 22
+	assert hm.tombstone_count() == 2
+	hm.insert(key1, 21)!
+	assert hm.tombstone_count() == 1
+	hm.set(key3, 23)!
+	assert hm.tombstone_count() == 0
+	assert hm.len() == 5
+	assert hm.get(key1) or { -1 } == 21
+	assert hm.get(key3) or { -1 } == 23
+}
+
+fn test_hash_map_wrapped_probe_preserves_triangular_order() ! {
+	check_wrapped_hash_map_probe(8)!
+	check_wrapped_hash_map_probe(16)!
+}
+
 fn test_hash_map_invalid_configs_and_zero_value() {
 	seed := HashSeed{
 		k0: 1
@@ -313,6 +371,76 @@ fn test_hash_set_operations() ! {
 	assert hs.is_empty()
 	hs.destroy()
 	hs.destroy()
+}
+
+struct HashProbeCalls {
+mut:
+	hashes int
+	equals int
+}
+
+struct CountedHashKey {
+	id    int
+	hash  u64
+	calls &HashProbeCalls
+}
+
+fn counted_hasher(_ HashBuilder, key CountedHashKey) u64 {
+	unsafe { key.calls.hashes++ }
+	return key.hash
+}
+
+fn counted_eq(a CountedHashKey, b CountedHashKey) bool {
+	unsafe { b.calls.equals++ }
+	return a.id == b.id
+}
+
+fn expect_single_set_probe(mut hs HashSet[CountedHashKey], value CountedHashKey, added bool, equals int) ! {
+	actual := hs.insert(value)!
+	assert actual == added
+	assert value.calls.hashes == 1
+	assert value.calls.equals == equals
+}
+
+fn test_hash_set_insert_probes_once() ! {
+	mut calls := &HashProbeCalls{}
+	defer {
+		unsafe { free(calls) }
+	}
+	mut hs := new_hash_set[CountedHashKey](HashMapConfig{
+		initial_cap:  8
+		max_cap:      8
+		max_load_num: 3
+		max_load_den: 4
+	}, counted_hasher, counted_eq)!
+	defer {
+		hs.destroy()
+	}
+	first := CountedHashKey{
+		id:    1
+		hash:  7
+		calls: calls
+	}
+	second := CountedHashKey{
+		id:    2
+		hash:  7
+		calls: calls
+	}
+	// Same home, adjacent H2: no equality callback may see this key.
+	near := CountedHashKey{
+		id:    3
+		hash:  (u64(1) << 57) | 7
+		calls: calls
+	}
+	expect_single_set_probe(mut hs, first, true, 0)!
+	calls.hashes = 0
+	expect_single_set_probe(mut hs, near, true, 0)!
+	calls.hashes = 0
+	expect_single_set_probe(mut hs, second, true, 1)!
+	calls.hashes = 0
+	calls.equals = 0
+	expect_single_set_probe(mut hs, second, false, 2)!
+	assert hs.len() == 3
 }
 
 fn const_hash_u64(_ HashBuilder, _ u64) u64 {

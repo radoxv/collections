@@ -5,6 +5,7 @@ User-visible changes, newest release first.
 ## [Unreleased]
 
 - Add a fail-closed Linux CI gate requiring 65% line coverage per instrumented library source file.
+- `collections.hash`: batch control-byte checks without changing triangular probe order and avoid a second lookup for `HashSet.insert`. At 16,384 entries, the paired `HashMap[u64,u64]` benchmark went from 47.83 to 35.46 ns/op on the test host (1.09x median speedup after normalization to the native V map control).
 
 ## 0.3.2
 
