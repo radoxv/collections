@@ -248,8 +248,18 @@ fn test_small_vec_inline_spill_clear_and_copy_into() ! {
 	assert sv.cap() == 4
 	assert !sv.is_spilled()
 
-	// Empty copy_into
-	mut empty_dst := []int{}
+	// Borrow stack storage: slicing a fixed array directly copies it in V 0.5.3.
+	mut storage := [8]int{}
+	mut big_dst := unsafe {
+		[]int(array{
+			data:         &storage[0]
+			len:          storage.len
+			cap:          storage.len
+			element_size: sizeof(int)
+			flags:        .nogrow | .nofree
+		})
+	}
+	mut empty_dst := unsafe { big_dst[..0] }
 	assert sv.copy_into(mut empty_dst)! == 0
 
 	for i in 1 .. 5 {
@@ -275,10 +285,7 @@ fn test_small_vec_inline_spill_clear_and_copy_into() ! {
 	assert sv.len() == 6
 
 	// copy_into 1-short atomic failure
-	mut short_dst := []int{len: 5, cap: 5}
-	defer {
-		unsafe { short_dst.free() }
-	}
+	mut short_dst := unsafe { big_dst[..5] }
 	for i in 0 .. 5 {
 		short_dst[i] = 900 + i
 	}
@@ -292,23 +299,22 @@ fn test_small_vec_inline_spill_clear_and_copy_into() ! {
 	}
 
 	// copy_into exact fit
-	mut exact_dst := []int{len: 6, cap: 6}
-	defer {
-		unsafe { exact_dst.free() }
-	}
+	mut exact_dst := unsafe { big_dst[..6] }
 	assert sv.copy_into(mut exact_dst)! == 6
 	for i in 0 .. 6 {
-		assert exact_dst[i] == (i + 1) * 10
+		assert storage[i] == (i + 1) * 10
 	}
 
 	// copy_into oversized with sentinel tail
-	mut big_dst := []int{len: 8, cap: 8}
-	defer {
-		unsafe { big_dst.free() }
+	for i in 0 .. 6 {
+		big_dst[i] = 0
 	}
 	big_dst[6] = 777
 	big_dst[7] = 888
 	assert sv.copy_into(mut big_dst)! == 6
+	for i in 0 .. 6 {
+		assert storage[i] == (i + 1) * 10
+	}
 	assert big_dst[6] == 777
 	assert big_dst[7] == 888
 

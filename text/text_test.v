@@ -10,17 +10,13 @@ fn assert_err_code(err IError, expected int) {
 	assert code == expected
 }
 
-fn check_utf8(bytes []u8) bool {
-	res := is_valid_utf8(bytes)
-	if bytes.cap > 0 {
-		unsafe { bytes.free() }
-	}
-	return res
+fn check_utf8(raw string) bool {
+	return is_valid_utf8(unsafe { reuse_string_as_data(raw) })
 }
 
 fn test_utf8_helpers_strict_rfc3629() ! {
 	// Valid 1/2/3/4-byte sequences: 'a', 'é' (C3 A9), '€' (E2 82 AC), '😀' (F0 9F 98 80)
-	assert check_utf8([]u8{})
+	assert check_utf8('')
 	assert count_runes('')! == 0
 	b_valid := [u8(`a`), 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]
 	defer {
@@ -63,29 +59,29 @@ fn test_utf8_helpers_strict_rfc3629() ! {
 	assert is_valid_utf8(b9)
 
 	// Overlong encodings
-	assert !check_utf8([u8(0xc0), 0x80])
-	assert !check_utf8([u8(0xc1), 0xbf])
-	assert !check_utf8([u8(0xe0), 0x9f, 0xbf])
-	assert !check_utf8([u8(0xf0), 0x8f, 0xbf, 0xbf])
+	assert !check_utf8('\xc0\x80')
+	assert !check_utf8('\xc1\xbf')
+	assert !check_utf8('\xe0\x9f\xbf')
+	assert !check_utf8('\xf0\x8f\xbf\xbf')
 
 	// UTF-16 surrogates (U+D800..U+DFFF)
-	assert !check_utf8([u8(0xed), 0xa0, 0x80])
-	assert !check_utf8([u8(0xed), 0xbf, 0xbf])
+	assert !check_utf8('\xed\xa0\x80')
+	assert !check_utf8('\xed\xbf\xbf')
 
 	// > U+10FFFF
-	assert !check_utf8([u8(0xf4), 0x90, 0x80, 0x80])
-	assert !check_utf8([u8(0xf5), 0x80, 0x80, 0x80])
-	assert !check_utf8([u8(0xff)])
+	assert !check_utf8('\xf4\x90\x80\x80')
+	assert !check_utf8('\xf5\x80\x80\x80')
+	assert !check_utf8('\xff')
 
 	// Truncated sequences
-	assert !check_utf8([u8(0xc2)])
-	assert !check_utf8([u8(0xe2), 0x82])
-	assert !check_utf8([u8(0xf0), 0x9f, 0x98])
+	assert !check_utf8('\xc2')
+	assert !check_utf8('\xe2\x82')
+	assert !check_utf8('\xf0\x9f\x98')
 
 	// Stray continuation bytes
-	assert !check_utf8([u8(0x80)])
-	assert !check_utf8([u8(0xbf)])
-	assert !check_utf8([u8(`a`), 0x80])
+	assert !check_utf8('\x80')
+	assert !check_utf8('\xbf')
+	assert !check_utf8('a\x80')
 
 	// count_runes rejects invalid UTF-8
 	mut bad_bytes := [u8(0xed), 0xa0, 0x80]

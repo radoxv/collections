@@ -17,17 +17,23 @@ import collections.tree
 
 fn check_fixed_push(mut fv collections.FixedVec[int], val int) ! {
 	ok := fv.try_push(val)!
-	assert ok && fv.len() == 1
+	if !ok || fv.len() != 1 {
+		return error('expected one item in the fixed vector')
+	}
 }
 
 fn check_queue_push(mut q queue.Queue[int], val int) ! {
 	ok := q.try_push(val)!
-	assert ok
+	if !ok {
+		return error('queue rejected the first push')
+	}
 }
 
 fn cache_put(mut c cache.Cache[u64, int], key u64, val int) ! {
 	admitted := c.set(key, val, 1, cache.no_expiry())!
-	assert admitted
+	if !admitted {
+		return error('cache rejected the first entry')
+	}
 }
 
 fn run_tour() ! {
@@ -49,7 +55,9 @@ fn run_tour() ! {
 		store.destroy()
 	}
 	h := store.insert(42)!
-	assert store.get(h) or { -1 } == 42
+	if (store.get(h) or { -1 }) != 42 {
+		return error('slot lookup failed')
+	}
 
 	// 3. Local Ring & concurrent bounded Queue
 	mut ring := queue.new_ring[int](4)!
@@ -57,7 +65,9 @@ fn run_tour() ! {
 		ring.destroy()
 	}
 	ring.push(100)!
-	assert ring.pop() or { -1 } == 100
+	if (ring.pop() or { -1 }) != 100 {
+		return error('ring pop failed')
+	}
 
 	mut q := queue.new_queue[int](queue.QueueConfig{
 		capacity:    4
@@ -69,7 +79,9 @@ fn run_tour() ! {
 	check_queue_push(mut q, 7)!
 	q.close()
 	popped, has_item := q.try_pop()!
-	assert has_item && popped == 7
+	if !has_item || popped != 7 {
+		return error('closed queue did not drain the pending item')
+	}
 
 	// 4. BitSet & Roaring Bitmap
 	mut bs := bitset.new_bit_set(64)!
@@ -78,7 +90,9 @@ fn run_tour() ! {
 	}
 	bs.set(5)!
 	bs.set(60)!
-	assert bs.count() == 2
+	if bs.count() != 2 {
+		return error('expected two set bits')
+	}
 
 	// 5. Keyed SipHash-2-4 HashMap
 	seed := hash.HashSeed{
@@ -96,7 +110,9 @@ fn run_tour() ! {
 		hm.destroy()
 	}
 	hm.insert(1, 99)!
-	assert hm.get(1) or { -1 } == 99
+	if (hm.get(1) or { -1 }) != 99 {
+		return error('hash map lookup failed')
+	}
 
 	// 6. Ordered Heap & Adaptive Radix Tree
 	mut hp := tree.new_heap[int](tree.HeapConfig{
@@ -108,7 +124,9 @@ fn run_tour() ! {
 	}
 	hp.push(30)!
 	hp.push(10)!
-	assert hp.pop() or { -1 } == 10
+	if (hp.pop() or { -1 }) != 10 {
+		return error('heap did not return the minimum')
+	}
 
 	mut art := tree.new_art[int](tree.ArtConfig{
 		max_entries:   16
@@ -119,7 +137,9 @@ fn run_tour() ! {
 		art.destroy()
 	}
 	art.insert('/api/v1', 100)!
-	assert art.get('/api/v1') or { -1 } == 100
+	if (art.get('/api/v1') or { -1 }) != 100 {
+		return error('adaptive radix tree lookup failed')
+	}
 
 	// 7. Monotonic-clock bounded Cache (LRU + S3-FIFO)
 	mut c := cache.new_cache[u64, int](cache.CacheConfig{
@@ -133,7 +153,9 @@ fn run_tour() ! {
 		c.destroy()
 	}
 	cache_put(mut c, 1, 123)!
-	assert c.get(1) or { -1 } == 123
+	if (c.get(1) or { -1 }) != 123 {
+		return error('LRU cache lookup failed')
+	}
 
 	mut s3 := cache.new_cache[u64, int](cache.CacheConfig{
 		max_entries:       4
@@ -149,7 +171,9 @@ fn run_tour() ! {
 		s3.destroy()
 	}
 	cache_put(mut s3, 1, 456)!
-	assert s3.get(1) or { -1 } == 456
+	if (s3.get(1) or { -1 }) != 456 {
+		return error('S3-FIFO cache lookup failed')
+	}
 
 	// 8. UTF-8 TextIndex
 	mut ti := text.new_text_index('hi\na€b\n')!
@@ -157,7 +181,9 @@ fn run_tour() ! {
 		ti.destroy()
 	}
 	lp := ti.line_at(7)!
-	assert lp.line == 1 && lp.col_runes == 2
+	if lp.line != 1 || lp.col_runes != 2 {
+		return error('unexpected UTF-8 line or column')
+	}
 
 	// 9. Seeded Bloom filter
 	mut bf := probability.new_bloom(probability.BloomConfig{
@@ -173,7 +199,9 @@ fn run_tour() ! {
 		unsafe { key_bytes.free() }
 	}
 	bf.add(key_bytes)!
-	assert bf.maybe_contains(key_bytes)
+	if !bf.maybe_contains(key_bytes) {
+		return error('Bloom filter missed the inserted key')
+	}
 
 	// 10. PersistentVector snapshot immutability
 	mut v0 := persistent.new_vector[int](persistent.PersistentVectorConfig{
@@ -186,10 +214,14 @@ fn run_tour() ! {
 	defer {
 		v1.destroy()
 	}
-	assert v0.len() == 0 && v1.len() == 1 && v1.at(0)! == 55
+	if v0.len() != 0 || v1.len() != 1 || v1.at(0)! != 55 {
+		return error('unexpected persistent vector snapshot')
+	}
 
 	// 11. Checked Morton Z-order
-	assert spatial.morton2(3, 5) == 39
+	if spatial.morton2(3, 5) != 39 {
+		return error('unexpected Morton code')
+	}
 
 	// 12. Validated SortedView
 	mut sorted := []int{cap: 3}
@@ -200,13 +232,16 @@ fn run_tour() ! {
 		unsafe { sorted.free() }
 	}
 	sv := search.new_sorted_view[int](sorted, collections.compare_int)!
-	assert sv.lower_bound(20) == 1
+	if sv.lower_bound(20) != 1 {
+		return error('unexpected sorted view lower bound')
+	}
 
 	println('radoxv/collections tour passed')
 }
 
 fn main() {
 	run_tour() or {
+		eprintln(err.msg())
 		errors.destroy_error(err)
 		eprintln('collections tour failed')
 		exit(1)
