@@ -17,6 +17,13 @@ pub const err_overflow = 20406
 
 const ctrl_empty = u8(0x80)
 const ctrl_deleted = u8(0xfe)
+const ctrl_low_bits = u64(0x7f7f7f7f7f7f7f7f)
+const ctrl_broadcast = u64(0x0101010101010101)
+const ctrl_lane_1 = u64(0x80) << (1 * 8)
+const ctrl_lane_3 = u64(0x80) << (3 * 8)
+const ctrl_lane_6 = u64(0x80) << (6 * 8)
+const ctrl_probe_lanes = ctrl_lane_1 | ctrl_lane_3 | ctrl_lane_6
+const h2_shift = 57
 
 const sip_init0 = u64(0x736f6d6570736575)
 const sip_init1 = u64(0x646f72616e646f6d)
@@ -397,31 +404,36 @@ fn max_live_for(cap_val int, num int, den int) int {
 	return val
 }
 
-fn h2_of(h u64) u8 {
-	return u8(h >> 57)
-}
-
 struct HashSlot[K, V] {
 mut:
 	key   K
 	value V
 }
 
+fn load_wrapped_ctrl_group(ctrl &u8, idx int, cap_val int) u64 {
+	tail := cap_val - idx
+	return (read_le64(ctrl, cap_val - 8) >> ((8 - tail) * 8)) |
+		(read_le64(ctrl, 0) << (tail * 8))
+}
+
 // HashMap[K, V] is a Swiss-metadata open-addressing map with full-cycle triangular probing.
 // Not thread-safe. Single owner (`destroy()` idempotent under `-gc none`).
 pub struct HashMap[K, V] {
 mut:
+	// Keep lookup state together; the pointers borrow from the buffers below.
+	ctrl_ptr     &u8             = unsafe { nil }
+	slot_ptr     &HashSlot[K, V] = unsafe { nil }
+	cap_val      int
+	builder      HashBuilder
+	hash_fn      HasherFn[K] = unsafe { nil }
+	eq_fn        EqFn[K]     = unsafe { nil }
 	ctrl         memory.Buffer[u8]
 	slots        memory.Buffer[HashSlot[K, V]]
-	cap_val      int
 	max_cap_val  int
 	max_load_num int
 	max_load_den int
 	count        int
 	tombstones   int
-	builder      HashBuilder
-	hash_fn      HasherFn[K] = unsafe { nil }
-	eq_fn        EqFn[K]     = unsafe { nil }
 }
 
 // new_hash_map constructs a `HashMap[K, V]` with explicit capacity bounds and seed.
@@ -443,10 +455,14 @@ pub fn new_hash_map[K, V](cfg HashMapConfig, hash_fn HasherFn[K], eq_fn EqFn[K])
 	for i in 0 .. cfg.initial_cap {
 		ctrl.set(i, ctrl_empty)!
 	}
+	ctrl_addr := ctrl.address()!
+	slot_addr := slots.address()!
 	ok = true
 	return HashMap[K, V]{
 		ctrl:         ctrl
 		slots:        slots
+		ctrl_ptr:     unsafe { &u8(voidptr(ctrl_addr)) }
+		slot_ptr:     unsafe { &HashSlot[K, V](voidptr(slot_addr)) }
 		cap_val:      cfg.initial_cap
 		max_cap_val:  cfg.max_cap
 		max_load_num: cfg.max_load_num
@@ -460,33 +476,93 @@ pub fn new_hash_map[K, V](cfg HashMapConfig, hash_fn HasherFn[K], eq_fn EqFn[K])
 }
 
 fn (m &HashMap[K, V]) is_initialized() bool {
-	return m.cap_val >= 4 && m.ctrl.is_valid() && m.slots.is_valid()
-		&& voidptr(m.hash_fn) != unsafe { nil } && voidptr(m.eq_fn) != unsafe { nil }
+	// Only the constructor publishes a nonzero capacity, after validating the buffers and callbacks.
+	return m.cap_val >= 4
 }
 
 // probe returns (found_idx, insert_idx) for key with hash h.
 // If found_idx >= 0, key exists at found_idx. Otherwise insert_idx is the first tombstone or empty slot.
-fn (m &HashMap[K, V]) probe(key K, h u64) !(int, int) {
+@[inline]
+fn (m &HashMap[K, V]) probe(key K, h u64) (int, int) {
 	mask := m.cap_val - 1
-	mut idx := int(h & u64(mask))
-	mut step := 1
-	mut first_tomb := -1
-	target_h2 := h2_of(h)
-	for _ in 0 .. m.cap_val {
-		c := m.ctrl.at(idx)!
+	home := int(h & u64(mask))
+	ctrl := m.ctrl_ptr
+	first := unsafe { ctrl[home] }
+	if first == ctrl_empty {
+		return -1, home
+	}
+	target_h2 := u8(h >> h2_shift)
+	if first == target_h2 && m.eq_fn(unsafe { (m.slot_ptr + home).key }, key) {
+		return home, home
+	}
+	tomb := if first == ctrl_deleted { home } else { -1 }
+	next := (home + 1) & mask
+	if unsafe { ctrl[next] } == ctrl_empty {
+		return -1, if tomb >= 0 { tomb } else { next }
+	}
+	return m.probe_after_home(key, home, target_h2, tomb)
+}
+
+fn (m &HashMap[K, V]) probe_after_home(key K, home int, target_h2 u8, tomb int) (int, int) {
+	cap_val := m.cap_val
+	mask := cap_val - 1
+	ctrl := m.ctrl_ptr
+	mut first_tomb := tomb
+	mut idx := (home + 1) & mask
+	mut step := 2
+	if cap_val >= 8 {
+		// The next triangular offsets are 1, 3, 6. Ignore other lanes so an
+		// off-path empty or tombstone cannot affect the original probe order.
+		mut group := u64(0)
+		if home <= cap_val - 8 {
+			$if big_endian {
+				group = read_le64(ctrl, home)
+			} $else {
+				unsafe { C.memcpy(&group, ctrl + home, 8) }
+			}
+		} else {
+			group = load_wrapped_ctrl_group(ctrl, home, cap_val)
+		}
+		x := group ^ (u64(target_h2) * ctrl_broadcast)
+		// Set one bit per exact H2 match or special byte, with no cross-byte carry.
+		mut lanes := (group | ~(((x & ctrl_low_bits) + ctrl_low_bits) | x)) & ctrl_probe_lanes
+		for lanes != 0 {
+			lane := if lanes & ctrl_lane_1 != 0 {
+				1
+			} else if lanes & ctrl_lane_3 != 0 {
+				3
+			} else {
+				6
+			}
+			pos := (home + lane) & mask
+			c := u8(group >> (lane * 8))
+			if c == ctrl_empty {
+				return -1, if first_tomb >= 0 { first_tomb } else { pos }
+			}
+			if c == ctrl_deleted {
+				if first_tomb < 0 {
+					first_tomb = pos
+				}
+			} else if m.eq_fn(unsafe { (m.slot_ptr + pos).key }, key) {
+				return pos, pos
+			}
+			lanes &= lanes - 1
+		}
+		idx = (home + 10) & mask
+		step = 5
+	}
+	// Later strides span wider windows; read only the triangular positions.
+	for step <= cap_val {
+		c := unsafe { ctrl[idx] }
 		if c == ctrl_empty {
-			ins := if first_tomb >= 0 { first_tomb } else { idx }
-			return -1, ins
+			return -1, if first_tomb >= 0 { first_tomb } else { idx }
 		}
 		if c == ctrl_deleted {
 			if first_tomb < 0 {
 				first_tomb = idx
 			}
-		} else if c == target_h2 {
-			slot := m.slots.at(idx)!
-			if m.eq_fn(slot.key, key) {
-				return idx, idx
-			}
+		} else if c == target_h2 && m.eq_fn(unsafe { (m.slot_ptr + idx).key }, key) {
+			return idx, idx
 		}
 		idx = (idx + step) & mask
 		step++
@@ -509,7 +585,7 @@ fn (mut m HashMap[K, V]) rehash_populate(mut new_ctrl memory.Buffer[u8], mut new
 			for {
 				nc := new_ctrl.at(idx)!
 				if nc == ctrl_empty {
-					new_ctrl.set(idx, h2_of(h))!
+					new_ctrl.set(idx, u8(h >> h2_shift))!
 					new_slots.set(idx, slot)!
 					break
 				}
@@ -522,19 +598,28 @@ fn (mut m HashMap[K, V]) rehash_populate(mut new_ctrl memory.Buffer[u8], mut new
 
 fn (mut m HashMap[K, V]) rehash(new_cap int) ! {
 	mut new_ctrl := alloc_buffer[u8](new_cap)!
-	mut new_slots := alloc_buffer[HashSlot[K, V]](new_cap) or {
-		new_ctrl.destroy()
-		return err
+	mut ok := false
+	defer {
+		if !ok {
+			new_ctrl.destroy()
+		}
 	}
-	m.rehash_populate(mut new_ctrl, mut new_slots, new_cap) or {
-		new_ctrl.destroy()
-		new_slots.destroy()
-		return err
+	mut new_slots := alloc_buffer[HashSlot[K, V]](new_cap)!
+	defer {
+		if !ok {
+			new_slots.destroy()
+		}
 	}
+	m.rehash_populate(mut new_ctrl, mut new_slots, new_cap)!
+	ctrl_addr := new_ctrl.address()!
+	slot_addr := new_slots.address()!
+	ok = true
 	m.ctrl.destroy()
 	m.slots.destroy()
 	m.ctrl = new_ctrl
 	m.slots = new_slots
+	m.ctrl_ptr = unsafe { &u8(voidptr(ctrl_addr)) }
+	m.slot_ptr = unsafe { &HashSlot[K, V](voidptr(slot_addr)) }
 	m.cap_val = new_cap
 	m.tombstones = 0
 }
@@ -573,23 +658,38 @@ pub fn (mut m HashMap[K, V]) insert(key K, value V) ! {
 	if !m.is_initialized() {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized hash map')
 	}
-	h := m.hash_fn(m.builder, key)
-	found_idx, mut ins_idx := m.probe(key, h)!
-	if found_idx >= 0 {
+	if !m.insert_if_absent(key, value)! {
 		return errors.new_literal(err_duplicate_key, .conflict, 'duplicate key')
 	}
+}
+
+fn (mut m HashMap[K, V]) insert_if_absent(key K, value V) !bool {
+	h := m.hash_fn(m.builder, key)
+	found_idx, ins_idx := m.probe(key, h)
+	if found_idx >= 0 {
+		return false
+	}
+	m.insert_at(key, value, h, ins_idx)!
+	return true
+}
+
+fn (mut m HashMap[K, V]) insert_at(key K, value V, h u64, insert_idx int) ! {
 	rehashed := m.ensure_insert_capacity()!
-	if rehashed != 0 || ins_idx < 0 {
-		_, ins_idx = m.probe(key, h)!
+	mut idx := insert_idx
+	if rehashed != 0 {
+		_, idx = m.probe(key, h)
 	}
-	if m.ctrl.at(ins_idx)! == ctrl_deleted {
-		m.tombstones--
+	// A probe for an absent key always finds a slot: the table retains an empty lane.
+	unsafe {
+		if m.ctrl_ptr[idx] == ctrl_deleted {
+			m.tombstones--
+		}
+		m.slot_ptr[idx] = HashSlot[K, V]{
+			key:   key
+			value: value
+		}
+		m.ctrl_ptr[idx] = u8(h >> h2_shift)
 	}
-	m.ctrl.set(ins_idx, h2_of(h))!
-	m.slots.set(ins_idx, HashSlot[K, V]{
-		key:   key
-		value: value
-	})!
 	m.count++
 }
 
@@ -599,27 +699,17 @@ pub fn (mut m HashMap[K, V]) set(key K, value V) ! {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized hash map')
 	}
 	h := m.hash_fn(m.builder, key)
-	found_idx, mut ins_idx := m.probe(key, h)!
+	found_idx, ins_idx := m.probe(key, h)
 	if found_idx >= 0 {
-		m.slots.set(found_idx, HashSlot[K, V]{
-			key:   key
-			value: value
-		})!
+		unsafe {
+			m.slot_ptr[found_idx] = HashSlot[K, V]{
+				key:   key
+				value: value
+			}
+		}
 		return
 	}
-	rehashed := m.ensure_insert_capacity()!
-	if rehashed != 0 || ins_idx < 0 {
-		_, ins_idx = m.probe(key, h)!
-	}
-	if m.ctrl.at(ins_idx)! == ctrl_deleted {
-		m.tombstones--
-	}
-	m.ctrl.set(ins_idx, h2_of(h))!
-	m.slots.set(ins_idx, HashSlot[K, V]{
-		key:   key
-		value: value
-	})!
-	m.count++
+	m.insert_at(key, value, h, ins_idx)!
 }
 
 // replace updates an existing key returning its previous value, or `err_not_found`.
@@ -628,16 +718,17 @@ pub fn (mut m HashMap[K, V]) replace(key K, value V) !V {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized hash map')
 	}
 	h := m.hash_fn(m.builder, key)
-	found_idx, _ := m.probe(key, h)!
+	found_idx, _ := m.probe(key, h)
 	if found_idx < 0 {
 		return errors.new_literal(err_not_found, .not_found, 'key not found')
 	}
-	old := m.slots.at(found_idx)!.value
-	m.slots.set(found_idx, HashSlot[K, V]{
-		key:   key
-		value: value
-	})!
-	return old
+	unsafe {
+		ptr := m.slot_ptr + found_idx
+		old := ptr.value
+		ptr.key = key
+		ptr.value = value
+		return old
+	}
 }
 
 // get returns the value associated with key, or `none` if absent or uninitialized.
@@ -646,16 +737,25 @@ pub fn (m &HashMap[K, V]) get(key K) ?V {
 		return none
 	}
 	h := m.hash_fn(m.builder, key)
-	if found_idx, _ := m.probe(key, h) {
-		if found_idx >= 0 {
-			if slot := m.slots.at(found_idx) {
-				return slot.value
-			} else {
-				errors.destroy_error(err)
-			}
+	mask := m.cap_val - 1
+	home := int(h & u64(mask))
+	ctrl := m.ctrl_ptr
+	first := unsafe { ctrl[home] }
+	target_h2 := u8(h >> h2_shift)
+	if first == target_h2 {
+		slot := unsafe { m.slot_ptr + home }
+		if m.eq_fn(unsafe { slot.key }, key) {
+			return unsafe { slot.value }
 		}
-	} else {
-		errors.destroy_error(err)
+	} else if first == ctrl_empty {
+		return none
+	}
+	if unsafe { ctrl[(home + 1) & mask] } == ctrl_empty {
+		return none
+	}
+	found_idx, _ := m.probe_after_home(key, home, target_h2, -1)
+	if found_idx >= 0 {
+		return unsafe { (m.slot_ptr + found_idx).value }
 	}
 	return none
 }
@@ -666,27 +766,8 @@ pub fn (m &HashMap[K, V]) contains(key K) bool {
 		return false
 	}
 	h := m.hash_fn(m.builder, key)
-	if found_idx, _ := m.probe(key, h) {
-		return found_idx >= 0
-	} else {
-		errors.destroy_error(err)
-		return false
-	}
-}
-
-fn (mut m HashMap[K, V]) remove_checked(key K) !V {
-	h := m.hash_fn(m.builder, key)
-	found_idx, _ := m.probe(key, h)!
-	if found_idx < 0 {
-		return errors.new_literal(err_not_found, .not_found, 'key not found')
-	}
-	slot := m.slots.at(found_idx)!
-	old := slot.value
-	m.ctrl.set(found_idx, ctrl_deleted)!
-	m.slots.set(found_idx, HashSlot[K, V]{})!
-	m.count--
-	m.tombstones++
-	return old
+	found_idx, _ := m.probe(key, h)
+	return found_idx >= 0
 }
 
 // remove deletes key and returns its value, or `none` if absent.
@@ -694,11 +775,18 @@ pub fn (mut m HashMap[K, V]) remove(key K) ?V {
 	if !m.is_initialized() {
 		return none
 	}
-	if val := m.remove_checked(key) {
-		return val
-	} else {
-		errors.destroy_error(err)
+	h := m.hash_fn(m.builder, key)
+	found_idx, _ := m.probe(key, h)
+	if found_idx < 0 {
 		return none
+	}
+	unsafe {
+		old := (m.slot_ptr + found_idx).value
+		m.ctrl_ptr[found_idx] = ctrl_deleted
+		m.slot_ptr[found_idx] = HashSlot[K, V]{}
+		m.count--
+		m.tombstones++
+		return old
 	}
 }
 
@@ -751,6 +839,8 @@ pub fn (mut m HashMap[K, V]) clear() {
 pub fn (mut m HashMap[K, V]) destroy() {
 	m.ctrl.destroy()
 	m.slots.destroy()
+	m.ctrl_ptr = unsafe { nil }
+	m.slot_ptr = unsafe { nil }
 	m.cap_val = 0
 	m.max_cap_val = 0
 	m.count = 0
@@ -777,11 +867,7 @@ pub fn (mut s HashSet[T]) insert(value T) !bool {
 	if !s.inner.is_initialized() {
 		return errors.new_literal(err_uninitialized, .invalid_input, 'uninitialized hash set')
 	}
-	if s.inner.contains(value) {
-		return false
-	}
-	s.inner.insert(value, u8(0))!
-	return true
+	return s.inner.insert_if_absent(value, u8(0))
 }
 
 // contains reports whether value is present in s.
