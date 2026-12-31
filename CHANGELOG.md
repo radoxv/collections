@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.3.2
+
 - **Verification:** adopt the 96-rule `vlint` 0.5.4 `gc-none-v053` policy, DRIFT 0.19.0 and shared workflows v1.0.11. Keep the basic tour's checks active under `-prod` and use borrowed test buffers for UTF-8, SmallVec and BVH cases.
 
 - **`collections.cache` / `collections.slots`:** document non-owning element lifetimes and the supported `-gc none` value domain.
