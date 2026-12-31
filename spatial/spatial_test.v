@@ -337,56 +337,62 @@ fn test_bvh_empty_parallel_neg_zero_and_ordering() ! {
 	zb.destroy()
 }
 
+// The view borrows the test's fixed array; slicing it directly would heap-copy it.
+@[unsafe]
+fn bvh_test_view[T](data &T, len int) []T {
+	return unsafe {
+		array{
+			data:         data
+			len:          len
+			cap:          len
+			element_size: sizeof(T)
+			flags:        .nogrow | .nofree
+		}
+	}
+}
+
 fn test_bvh_subnormal_ray_slab_and_query_bounds_into() ! {
 	d := math.ldexp(1.0, -1040)
 	assert d > 0.0
 
-	mut sub_items := []BvhItem[int]{cap: 1}
-	sub_items << BvhItem[int]{
+	sub_storage := [BvhItem[int]{
 		bounds: Bounds3{d, 0.0, 0.0, 2.0 * d, 1.0, 1.0}
 		item:   7
-	}
-	defer {
-		unsafe { sub_items.free() }
-	}
+	}]!
+	sub_items := unsafe { bvh_test_view[BvhItem[int]](&sub_storage[0], sub_storage.len) }
 	mut sub_bvh := new_bvh[int](sub_items, 1)!
 	defer {
 		sub_bvh.destroy()
 	}
 
-	mut sub_hits := []BvhHit[int]{len: 2}
-	defer {
-		unsafe { sub_hits.free() }
-	}
+	mut hit_storage := [2]BvhHit[int]{}
+	mut sub_hits := unsafe { bvh_test_view[BvhHit[int]](&hit_storage[0], hit_storage.len) }
 	r_sub := new_ray3(0.0, 0.5, 0.5, d, 0.0, 0.0, 0.0, 10.0)!
 	assert sub_bvh.intersect_into(r_sub, mut sub_hits)! == 1
 	assert sub_hits[0].item == 7
 	assert math.abs(sub_hits[0].t_near - 1.0) < 1e-9
 
 	// Countergreen: query_bounds_into populates matching prefix and leaves sentinel tail untouched.
-	mut q_items := []BvhItem[int]{cap: 2}
-	q_items << BvhItem[int]{
-		bounds: Bounds3{0.0, 0.0, 0.0, 1.0, 1.0, 1.0}
-		item:   10
-	}
-	q_items << BvhItem[int]{
-		bounds: Bounds3{10.0, 10.0, 10.0, 11.0, 11.0, 11.0}
-		item:   20
-	}
-	defer {
-		unsafe { q_items.free() }
-	}
+	q_storage := [
+		BvhItem[int]{
+			bounds: Bounds3{0.0, 0.0, 0.0, 1.0, 1.0, 1.0}
+			item:   10
+		},
+		BvhItem[int]{
+			bounds: Bounds3{10.0, 10.0, 10.0, 11.0, 11.0, 11.0}
+			item:   20
+		},
+	]!
+	q_items := unsafe { bvh_test_view[BvhItem[int]](&q_storage[0], q_storage.len) }
 	mut q_bvh := new_bvh[int](q_items, 1)!
 	defer {
 		q_bvh.destroy()
 	}
 
-	mut out := []BvhItem[int]{len: 2, init: BvhItem[int]{
+	mut out_storage := [2]BvhItem[int]{init: BvhItem[int]{
 		item: -999
 	}}
-	defer {
-		unsafe { out.free() }
-	}
+	mut out := unsafe { bvh_test_view[BvhItem[int]](&out_storage[0], out_storage.len) }
 	cnt := q_bvh.query_bounds_into(Bounds3{0.2, 0.2, 0.2, 0.8, 0.8, 0.8}, mut out)!
 	assert cnt == 1
 	assert out[0].item == 10
